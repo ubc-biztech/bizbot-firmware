@@ -34,6 +34,7 @@ class Robot:
     def __init__(self, transport):
         self.transport = transport
         self.running = threading.Event()
+        self.input_changed = threading.Event()   # set by a W/A/S/D change; wakes the keepalive loop
         self.running.set()
         self.lock = threading.Lock()
         self.write_lock = threading.Lock()
@@ -91,7 +92,8 @@ class Robot:
                 return
             with self.lock:
                 self.sent = (target, steer)
-            time.sleep(SEND_INTERVAL_S)
+            self.input_changed.wait(SEND_INTERVAL_S)
+            self.input_changed.clear()
 
     def receive_loop(self):
         while self.running.is_set():
@@ -178,8 +180,11 @@ class Robot:
                 raise ValueError("Invalid sequence")
             with self.lock:
                 if sequence > self.sequence:
+                    changed = (direction, turn) != (self.direction, self.turn)
                     self.direction, self.turn, self.sequence = direction, turn, sequence
                     self.input_at = time.monotonic()
+                    if changed:
+                        self.input_changed.set()   # send now, not on the next keepalive (up to 0.2 s later)
         elif name in ("enable", "disable"):
             with self.lock:
                 self.direction = self.turn = 0
