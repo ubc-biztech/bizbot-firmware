@@ -1,6 +1,6 @@
 # BizBot balance policy: contract
 
-Source: `model/mj/runs/settle_run/ckpt_0045M.pt`. Network: 163 inputs -> 128 ELU -> 128 ELU -> 1 tanh,
+Source: `/Users/liuis/projects/ubc-biztech/bizbot-firmware/model/mj/runs/ov2_wpos/ckpt_0020M.pt`. Network: 163 inputs -> 128 ELU -> 128 ELU -> 1 tanh,
 37633 parameters, about 37376 multiply-adds per tick.
 
 ## Call pattern
