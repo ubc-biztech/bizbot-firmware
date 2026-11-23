@@ -41,6 +41,41 @@ BalanceController balanceController(
 WiFiServer wifiControlServer(WIFI_CONTROL_PORT);
 WiFiClient wifiControlClient;
 
+// Scheduling: the balance task (IMU, hoverboard, policy, motor command) runs every 5 ms at high
+// priority; loop() handles Wi-Fi/USB commands and then servos at the lowest priority. stateLock
+// guards everything both touch. Nothing that can block (a Wi-Fi write) runs while holding it.
+SemaphoreHandle_t stateLock = nullptr;
+// Socket of the Wi-Fi controller for non-blocking log lines, -1 when none. Set by loop() under
+// stateLock; the balance task never touches wifiControlClient itself.
+volatile int logFd = -1;
+
+// Command replies are collected here under the lock and sent after it is released.
+struct ReplyBuffer : public Print {
+    uint8_t buf[1024];
+    size_t n = 0;
+    size_t write(uint8_t c) override {
+        if (n >= sizeof(buf)) return 0;
+        buf[n++] = c;
+        return 1;
+    }
+    size_t write(const uint8_t* b, size_t len) override {
+        size_t k = 0;
+        while (k < len && n < sizeof(buf)) buf[n++] = b[k++];
+        return k;
+    }
+};
+
+// One log line, never blocking: to the Wi-Fi controller if there is one, else USB if it has room.
+void logLine(const char* line, int n) {
+    if (n <= 0) return;
+    const int fd = logFd;
+    if (fd >= 0) {
+        send(fd, line, n, MSG_DONTWAIT);
+    } else if (DebugSerial.availableForWrite() >= n) {
+        DebugSerial.write(reinterpret_cast<const uint8_t*>(line), n);
+    }
+}
+
 typedef struct {
     uint16_t start;
     int16_t steer;
@@ -64,7 +99,6 @@ SerialCommand Command;
 SerialFeedback Feedback;
 SerialFeedback NewFeedback;
 
-uint32_t lastControlUs = 0;
 bool latchedImuFault = false;
 bool wasEnabled = false;
 bool wifiControlReady = false;
@@ -77,6 +111,14 @@ bool wifiControlWasConnected = false;
 //   RL <ms> <pitch_deg> <accel_fwd> <wheel_rpm> <battery_v> <pid_cmd> <rl_cmd> <us>
 constexpr float RL_DRIVE_SIGN = -BALANCE_MOTOR_SIGN;
 constexpr int16_t RL_DZ_COMP = 20;
+// Scales the wheel creep the policy's integral input sees (1 = as trained); 0.75 from the sim; 1.2 tried on the robot.
+constexpr float RL_CREEP_GAIN = 1.0f;
+// Subtracted from the pitch the RL policy sees: the robot creeps while reading +1.1 deg (log 2026-11-22 10:43).
+constexpr float RL_PITCH_TRIM_DEG = 1.1f;
+// Subtracted from the forward accel the RL policy sees: standing balanced, the IMU reads gravity through its
+// ~1.9 deg tilt, +0.33 m/s^2 (+0.30..+0.43 in all 7 logs of 2026-11-22), and the policy drives forward on it.
+// The RL log line still prints the raw reading.
+constexpr float RL_ACCEL_TRIM_MPS2 = 0.33f;
 BizbotPolicyState rlState;
 int rlTickPhase = 0;
 int16_t rlAppliedCmd = 0;
@@ -120,6 +162,11 @@ void disableRobot() {
     Send(0, 0);
 }
 
+// Diagnostics (DX log line): hoverboard frames with a good / bad checksum, and when the last good one arrived.
+uint32_t fbGood = 0;
+uint32_t fbBad = 0;
+uint32_t lastFeedbackUs = 0;
+
 void Receive() {
     static uint8_t idx = 0;
     static uint8_t prev = 0;
@@ -162,6 +209,10 @@ void Receive() {
                     robotState.leftWheelSpeed +
                     WHEEL_RIGHT_SIGN * robotState.rightWheelSpeed);
                 robotState.lastMotorFeedbackMs = millis();
+                lastFeedbackUs = micros();
+                ++fbGood;
+            } else {
+                ++fbBad;
             }
 
             idx = 0;
@@ -190,6 +241,20 @@ void stopRobot(const char* reason) {
 
     DebugSerial.print("FAULT ");
     DebugSerial.println(reason);
+    char line[48];
+    const int n = snprintf(line, sizeof(line), "FAULT %s\n", reason);
+    const int fd = logFd;
+    if (n > 0 && n < static_cast<int>(sizeof(line)) && fd >= 0) {
+        send(fd, line, n, MSG_DONTWAIT);
+    }
+}
+
+// Link lost or a new controller: stop driving but keep balancing in place.
+void holdInPlace() {
+    robotState.targetLinear = 0.0f;
+    robotState.targetAngular = 0.0f;
+    robotState.targetRpm = 0.0f;
+    robotState.turnCommand = 0.0f;
 }
 
 // Outer loop: wheel RPM -> target pitch. Losing feedback returns the target
@@ -243,23 +308,37 @@ void discardUsbCommands() {
 }
 
 void updateCommandInput() {
+    ReplyBuffer reply;
+    bool replyToWifi = false;
+    xSemaphoreTake(stateLock, portMAX_DELAY);
+
     bool wifiConnected =
         wifiControlClient && wifiControlClient.connected();
 
     if (!wifiConnected && wifiControlWasConnected) {
+        logFd = -1;
         wifiControlClient.stop();
-        stopRobot("WIFI_DISCONNECT");
+        holdInPlace();   // keeps balancing; disables after LINK_LOST_DISABLE_MS without a command
         DebugSerial.println("WiFi controller disconnected; USB control restored");
     }
 
-    if (!wifiConnected && wifiControlReady) {
+    // A new connection always takes over: if the laptop dropped off Wi-Fi without closing,
+    // the old connection still reads as connected and would otherwise lock everyone out.
+    if (wifiControlReady) {
         WiFiClient candidate = wifiControlServer.available();
 
         if (candidate) {
-            disableRobot();
+            if (wifiConnected) {
+                logFd = -1;
+                wifiControlClient.stop();
+                DebugSerial.println("WiFi controller replaced by a new connection");
+            }
+            wifiCommandParser.reset();
+            holdInPlace();   // a reconnecting laptop takes over a balancing robot without dropping it
             wifiControlClient = candidate;
             wifiControlClient.setNoDelay(true);
             wifiConnected = true;
+            logFd = wifiControlClient.fd();
 
             DebugSerial.print("WiFi controller connected: ");
             DebugSerial.println(wifiControlClient.remoteIP());
@@ -271,15 +350,22 @@ void updateCommandInput() {
     if (wifiConnected) {
         // Wi-Fi owns control while connected. Do not queue stale USB commands.
         discardUsbCommands();
-        wifiCommandParser.update(
-            wifiControlClient,
-            wifiControlClient,
-            robotState
-        );
-        return;
+        wifiCommandParser.update(wifiControlClient, reply, robotState);
+        replyToWifi = true;
+    } else {
+        usbCommandParser.update(DebugSerial, reply, robotState);
     }
 
-    usbCommandParser.update(DebugSerial, DebugSerial, robotState);
+    xSemaphoreGive(stateLock);
+
+    // Sending may block (the Wi-Fi library waits for buffer space); only this task waits.
+    if (reply.n > 0) {
+        if (replyToWifi) {
+            wifiControlClient.write(reply.buf, reply.n);
+        } else {
+            DebugSerial.write(reply.buf, reply.n);
+        }
+    }
 }
 
 // Raw wheel command for the MOTOR_TEST link check. Returns true while it
@@ -295,6 +381,15 @@ bool runMotorTest() {
         return false;
     }
     Send(0, robotState.motorTestCmd);
+    // One line per 5 ms tick, never blocking: MT <ms> <cmd> <speedL> <speedR> <feedback age ms>
+    char line[64];
+    const unsigned long nowMs = millis();
+    const int n = snprintf(line, sizeof(line), "MT %lu %d %.0f %.0f %lu\n", nowMs,
+        robotState.motorTestCmd, robotState.leftWheelSpeed, robotState.rightWheelSpeed,
+        nowMs - robotState.lastMotorFeedbackMs);
+    if (n > 0 && n < static_cast<int>(sizeof(line))) {
+        logLine(line, n);
+    }
     return true;
 }
 
@@ -365,9 +460,16 @@ void runControlLoop(float dtSeconds) {
         return;
     }
 
-    if (commandTimedOut()) {
+    if (millis() - robotState.lastCommandMs > LINK_LOST_DISABLE_MS) {
         stopRobot("COMMAND_TIMEOUT");
         return;
+    }
+    if (millis() - robotState.lastMotorFeedbackMs > HOVER_FEEDBACK_TIMEOUT_MS) {
+        stopRobot("HOVER_FEEDBACK");
+        return;
+    }
+    if (commandTimedOut()) {
+        holdInPlace();
     }
 
     if (tiltLimitExceeded()) {
@@ -410,11 +512,15 @@ void runControlLoop(float dtSeconds) {
         const float wheelFwd = RL_DRIVE_SIGN * robotState.wheelVelocity;
         if (!rlState.fresh) {
             rlState.u = RL_DRIVE_SIGN * rlAppliedCmd / static_cast<float>(MAX_HOVERBOARD_COMMAND);
+            // Creep gain (as the sim viewer's): the tick below adds -(wheel - target)/60 * 0.01 rev
+            // after a 0.999500125 leak; pre-adjust so it adds RL_CREEP_GAIN times that instead.
+            const float added = -(wheelFwd - rlState.target) / 60.0f * 0.01f;
+            rlState.integral += (RL_CREEP_GAIN - 1.0f) * added / 0.999500125f;
         }
         const uint32_t t0 = micros();
         // One call: Arduino's constrain() is a macro that would evaluate (and step) the policy up to 3 times.
         const int16_t rlCmd = static_cast<int16_t>(RL_DRIVE_SIGN * bizbot_policy_tick(
-            &rlState, robotState.pitchDeg, accelFwd, wheelFwd, battery, robotState.targetRpm));
+            &rlState, robotState.pitchDeg - RL_PITCH_TRIM_DEG, accelFwd - RL_ACCEL_TRIM_MPS2, wheelFwd, battery, robotState.targetRpm));
         rlCmdHeld = constrain(rlCmd, -MAX_HOVERBOARD_COMMAND, MAX_HOVERBOARD_COMMAND);
         const uint32_t us = micros() - t0;
         char line[112];
@@ -422,11 +528,27 @@ void runControlLoop(float dtSeconds) {
             static_cast<unsigned long>(millis()), robotState.pitchDeg, accelFwd, wheelFwd,
             battery, speed, rlCmdHeld, static_cast<unsigned long>(us));
         if (n > 0 && n < static_cast<int>(sizeof(line))) {
-            if (wifiControlClient && wifiControlClient.connected()) {
-                send(wifiControlClient.fd(), line, n, MSG_DONTWAIT);
-            } else if (DebugSerial.availableForWrite() >= n) {
-                DebugSerial.write(reinterpret_cast<const uint8_t*>(line), n);
-            }
+            logLine(line, n);
+        }
+        // DX <imu age 0.1ms> <imu packets> <imu bad reads> <hover age 0.1ms> <hover good> <hover bad> <speedL> <speedR> <roll> <yaw>
+        // Counts are since the previous DX line (one per policy tick, right after its RL line).
+        static uint32_t dxImuPackets = 0, dxImuBad = 0, dxFbGood = 0, dxFbBad = 0;
+        const uint32_t dxNowUs = micros();
+        const int m = snprintf(line, sizeof(line), "DX %lu %lu %lu %lu %lu %lu %d %d %.1f %.1f\n",
+            static_cast<unsigned long>((dxNowUs - imu.lastPacketUs()) / 100),
+            static_cast<unsigned long>(imu.packets - dxImuPackets),
+            static_cast<unsigned long>(imu.badReads - dxImuBad),
+            static_cast<unsigned long>((dxNowUs - lastFeedbackUs) / 100),
+            static_cast<unsigned long>(fbGood - dxFbGood),
+            static_cast<unsigned long>(fbBad - dxFbBad),
+            static_cast<int>(Feedback.speedL_meas), static_cast<int>(Feedback.speedR_meas),
+            imu.rawRoll, imu.rawYaw);
+        dxImuPackets = imu.packets;
+        dxImuBad = imu.badReads;
+        dxFbGood = fbGood;
+        dxFbBad = fbBad;
+        if (m > 0 && m < static_cast<int>(sizeof(line))) {
+            logLine(line, m);
         }
     }
     rlAppliedCmd = rlCmdHeld;
@@ -436,7 +558,8 @@ void runControlLoop(float dtSeconds) {
                           -MAX_HOVERBOARD_COMMAND, MAX_HOVERBOARD_COMMAND);
     }
     const int16_t turn = static_cast<int16_t>(robotState.turnCommand);
-    const int16_t steerOut = constrain(steer + turn, -MAX_HOVERBOARD_COMMAND, MAX_HOVERBOARD_COMMAND);
+    // DRIVE steer is subtracted: added, A/D turned the robot the wrong way.
+    const int16_t steerOut = constrain(steer - turn, -MAX_HOVERBOARD_COMMAND, MAX_HOVERBOARD_COMMAND);
     Send(steerOut, rlOut);
 
 #if PID_DEBUG
@@ -459,20 +582,16 @@ void runControlLoop(float dtSeconds) {
             robotState.forwardAccel, robotState.accelGain, robotState.accelCorrection
         );
         if (length > 0 && length < static_cast<int>(sizeof(line))) {
-            if (wifiControlClient && wifiControlClient.connected()) {
-                wifiControlClient.write(
-                    reinterpret_cast<const uint8_t*>(line), length);
-            } else if (DebugSerial.availableForWrite() >= length) {
-                // Skip a diagnostic rather than wait for USB buffer space.
-                DebugSerial.write(
-                    reinterpret_cast<const uint8_t*>(line), length);
-            }
+            logLine(line, length);   // skip a diagnostic rather than wait for buffer space
         }
     }
 #endif
 }
 
+void balanceTask(void*);
+
 void setup() {
+    stateLock = xSemaphoreCreateMutex();
     DebugSerial.setTxBufferSize(512);
     DebugSerial.begin(115200);
 
@@ -510,27 +629,59 @@ void setup() {
 
     robotState.lastCommandMs = millis();
     DebugSerial.println("BizBot firmware ready");
-    lastControlUs = micros();
+    // Core 1 with loop() (Wi-Fi runs on core 0); priority 10 preempts loop() (priority 1).
+    xTaskCreatePinnedToCore(balanceTask, "balance", 8192, nullptr, 10, nullptr, 1);
 }
 
-void loop() {
-    updateCommandInput();
-    updateServos();
-
-    if (robotState.enabled && !wasEnabled) {
-        onEnabled();
+// DIAGNOSTIC, never blocking: STALL <ms> <where> <gap_us> <work_us>
+//   BAL:  a balance tick started more than 15 ms after the previous one (gap) and took work_us
+//   CMD:  one pass of command handling took gap_us (only commands wait; balance does not)
+void reportStall(const char* where, uint32_t gapUs, uint32_t workUs) {
+    char line[80];
+    const int n = snprintf(line, sizeof(line), "STALL %lu %s %lu %lu\n",
+        static_cast<unsigned long>(millis()), where,
+        static_cast<unsigned long>(gapUs), static_cast<unsigned long>(workUs));
+    if (n > 0 && n < static_cast<int>(sizeof(line))) {
+        logLine(line, n);
     }
-    wasEnabled = robotState.enabled;
+}
 
-    Receive();
+// Every CONTROL_PERIOD_US on a fixed schedule: hoverboard feedback, IMU, safety, policy, command.
+void balanceTask(void*) {
+    TickType_t wake = xTaskGetTickCount();
+    uint32_t lastUs = micros();
+    for (;;) {
+        vTaskDelayUntil(&wake, pdMS_TO_TICKS(CONTROL_PERIOD_US / 1000));
+        const uint32_t now = micros();
+        const uint32_t elapsedUs = now - lastUs;
+        lastUs = now;
 
-    const uint32_t now = micros();
-    const uint32_t elapsedUs = now - lastControlUs;
-    if (elapsedUs >= CONTROL_PERIOD_US) {
-        lastControlUs = now; // Skip missed cycles instead of replaying them.
+        xSemaphoreTake(stateLock, portMAX_DELAY);
+        if (robotState.enabled && !wasEnabled) {
+            onEnabled();
+        }
+        wasEnabled = robotState.enabled;
+        Receive();
         if (elapsedUs > 100000 && robotState.enabled) {
             stopRobot("CONTROL_OVERRUN");
         }
         runControlLoop(fminf(elapsedUs * 1e-6f, 0.1f));
+        xSemaphoreGive(stateLock);
+
+        if (elapsedUs > 15000) {
+            reportStall("BAL", elapsedUs, micros() - now);
+        }
     }
+}
+
+// Lowest priority: commands (Wi-Fi / USB), then servos.
+void loop() {
+    const uint32_t t0 = micros();
+    updateCommandInput();
+    const uint32_t t1 = micros();
+    if (t1 - t0 > 15000) {
+        reportStall("CMD", t1 - t0, 0);
+    }
+    updateServos();
+    vTaskDelay(1);
 }

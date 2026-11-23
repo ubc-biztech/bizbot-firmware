@@ -98,8 +98,18 @@ bool Imu::update() {
     // Drain all queued RVC packets (non-blocking); act on the freshest one.
     BNO08x_RVC_Data packet;
     bool gotReport = false;
-    while (rvc.read(&packet)) {
-        gotReport = true;
+    while (true) {
+        const int before = ImuSerial.available();
+        if (rvc.read(&packet)) {
+            gotReport = true;
+            ++packets;
+            continue;
+        }
+        // Same exit as before: the first false read ends the drain. Count it when it threw bytes away.
+        if (ImuSerial.available() < before) {
+            ++badReads;
+        }
+        break;
     }
 
     if (gotReport) {
@@ -108,6 +118,7 @@ bool Imu::update() {
         rawAccelZ = packet.z_accel;
         rawRoll = packet.roll;
         rawPitch = packet.pitch;
+        rawYaw = packet.yaw;
         pitchDeg = IMU_PITCH_SIGN *
                    selectPitchDeg(packet.roll, packet.pitch, packet.yaw);
 

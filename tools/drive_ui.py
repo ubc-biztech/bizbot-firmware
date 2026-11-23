@@ -47,6 +47,7 @@ class Robot:
         self.rl = None               # latest RL line: pitch, wheel rpm, battery, command, policy us
         self.rl_at = 0.0
         self.enabled = False         # from the OK ENABLED / OK DISABLED / ERR DISABLED replies
+        self.trim = None             # pitch trim (deg) from the STATE / OK SET_TRIM / OK ZERO_IMU replies
         self.log = deque(maxlen=40)
         self.log_seq = 0
         self.page_seen = 0.0
@@ -76,7 +77,7 @@ class Robot:
             direction, turn = self.inputs()
             with self.lock:
                 target, steer = direction * self.target_rpm, turn * self.turn_cmd
-            command = f"DRIVE {target:.1f} {steer:.1f}" if target or steer else "STOP"
+            command =f"DRIVE {target:.1f} {steer:.1f}" if target or steer else "STOP"
             if command != last:
                 print(f"> {command}  @{time.time():.3f}", flush=True)   # logged once per change, for the drive analysis
                 last = command
@@ -105,11 +106,25 @@ class Robot:
             if line.startswith("RL "):
                 self.read_rl(line)
                 continue
+            if line.startswith(("STATE ", "OK SET_TRIM ", "OK ZERO_IMU ")):
+                self.read_trim(line)
             if line == "OK ENABLED":
                 self.enabled = True
             elif line in ("OK DISABLED", "ERR DISABLED"):
                 self.enabled = False
             self.note(line)
+
+    def read_trim(self, line):
+        for part in line.split():
+            if part.startswith("trim="):
+                try:
+                    value = float(part[5:])
+                except ValueError:
+                    return
+                if math.isfinite(value):
+                    with self.lock:
+                        self.trim = value
+                return
 
     def read_rl(self, line):
         # RL <ms> <pitch_deg> <accel_fwd> <wheel_rpm> <battery_v> <pid_cmd> <rl_cmd> <us>
@@ -138,7 +153,7 @@ class Robot:
             return {
                 "connected": self.running.is_set(), "link": self.transport.description,
                 "enabled": enabled, "status": status,
-                "target_rpm": self.target_rpm, "turn_cmd": self.turn_cmd,
+                "target_rpm": self.target_rpm, "turn_cmd": self.turn_cmd, "trim": self.trim,
                 "target": target, "steer": steer,
                 "pitch": pitch, "wheel_rpm": rpm,
                 "speed": rpm / 60.0 * math.pi * diameter_m if rpm is not None else None,
@@ -167,6 +182,16 @@ class Robot:
             with self.lock:
                 self.direction = self.turn = 0
             self.send(name.upper())
+        elif name == "trim_step":
+            step = float(data["value"])
+            if not math.isfinite(step) or abs(step) > 1.0:
+                raise ValueError("Invalid value")
+            with self.lock:
+                if self.trim is None:
+                    raise ValueError("Trim not known yet")
+                self.trim = round(self.trim + step, 2)   # the robot's OK SET_TRIM reply confirms it
+                trim = self.trim
+            self.send(f"SET_TRIM {trim:.2f}")
         elif name in ("target_rpm", "turn_cmd"):
             value = float(data["value"])
             limit = MAX_TARGET_RPM if name == "target_rpm" else MAX_TURN_COMMAND
@@ -259,6 +284,7 @@ def main():
         sys.exit(1)
     try:
         robot.send("ENABLE")
+        robot.send("GET_STATE")   # its reply carries the saved pitch trim for the page
         threads = [threading.Thread(target=f, daemon=True) for f in (robot.keepalive_loop, robot.receive_loop)]
         for t in threads:
             t.start()

@@ -78,7 +78,12 @@ constexpr float MAX_TARGET_RPM = 150.0f;
 constexpr float MAX_TURN_COMMAND = 200.0f;
 
 // Laptop keepalive should be faster than this (keyboard_controls.py uses 200 ms).
+// No command for COMMAND_TIMEOUT_MS: drive target goes to 0 and the robot keeps balancing in place.
+// No command for LINK_LOST_DISABLE_MS: the robot disables (FAULT COMMAND_TIMEOUT).
 constexpr unsigned long COMMAND_TIMEOUT_MS = 500;
+constexpr unsigned long LINK_LOST_DISABLE_MS = 10000;
+// No valid hoverboard feedback frame for this long while enabled: disable (FAULT HOVER_FEEDBACK).
+constexpr unsigned long HOVER_FEEDBACK_TIMEOUT_MS = 100;
 constexpr float MAX_TILT_DEG = 35.0f;
 
 // ---------------------------------------------------------------------------

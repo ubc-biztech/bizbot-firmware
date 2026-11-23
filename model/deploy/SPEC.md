@@ -1,6 +1,6 @@
 # BizBot balance policy: contract
 
-Source: `model/mj/runs/fit_tgt_E/final.pt`. Network: 163 inputs -> 128 ELU -> 128 ELU -> 1 tanh,
+Source: `model/mj/runs/settle_run/ckpt_0045M.pt`. Network: 163 inputs -> 128 ELU -> 128 ELU -> 1 tanh,
 37633 parameters, about 37376 multiply-adds per tick.
 
 ## Call pattern
@@ -20,7 +20,7 @@ Source: `model/mj/runs/fit_tgt_E/final.pt`. Network: 163 inputs -> 128 ELU -> 12
 | target_rpm | rpm | + forward | wheel speed to drive at, within +-150; 0 = stand still |
 
 The runtime keeps the last 40 ticks of (pitch/10, accel/9.81, rpm/60, its own command),
-a leaky sum of wheel revolutions relative to the target (decays over 20 s, clipped to +-8.0),
+a leaky sum of wheel revolutions relative to the target (decays over 2000 s, clipped to +-8.0),
 and appends (battery-37)/5 and that sum/8.0 and target/60; the network normalises each input with the
 training statistics and clips to +-10.0.
 

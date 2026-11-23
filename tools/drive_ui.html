@@ -119,6 +119,13 @@ input[type=range] {width:100%;margin:2px 0 4px;accent-color:var(--blue-hi);heigh
         <div id="drive-limit"></div>
       </div>
     </section>
+    <section class="card" aria-label="Pitch trim">
+      <div class="card-head"><span class="title">Pitch trim</span><span id="trim-value" class="hint">—</span></div>
+      <div class="card-body">
+        <div class="row"><button id="trim-down" class="btn">−0.1°</button><button id="trim-up" class="btn">+0.1°</button></div>
+        <p class="note">The policy sees IMU pitch minus this trim (and minus the firmware's fixed 1.1°). Creeps forward: press +. Creeps back: press −. Saved on the robot.</p>
+      </div>
+    </section>
     <section class="card" aria-label="Robot log">
       <div class="card-head"><span class="title">Robot log</span><span class="hint">Replies and faults</span></div>
       <div class="card-body"><pre id="log"></pre></div>
@@ -203,6 +210,8 @@ for (const [name,label,min,max,step] of fields) {
   $(name+'-range').addEventListener('input', () => update($(name+'-range'), $(name)));
 }
 $('enable').onclick = () => send({name:'enable'});
+$('trim-down').onclick = () => send({name:'trim_step',value:-0.1});
+$('trim-up').onclick = () => send({name:'trim_step',value:0.1});
 $('disable').onclick = () => { clearDrive(); send({name:'disable'}); };
 const app = document.querySelector('.app');
 const sideWidth = () => $('side').getBoundingClientRect().width;
@@ -293,6 +302,7 @@ async function refresh() {
       $(name).value = Number(state[name].toFixed(2));
       $(name+'-range').value = state[name];
     }
+    $('trim-value').textContent = state.trim === null ? 'reading…' : `${state.trim > 0 ? '+' : ''}${state.trim.toFixed(2)}°`;
     $('drive-status').textContent = state.steer ? `${state.status} · steer ${state.steer > 0 ? '+' : ''}${state.steer.toFixed(0)}` : state.status;
     $('drive-speed').textContent = `Target ${state.target > 0 ? '+' : ''}${state.target.toFixed(0)} rpm (${state.target_speed.toFixed(2)} m/s) · estimated ${fmt(state.speed,2,' m/s')}`;
     const last = state.log.length ? state.log[state.log.length - 1][0] : 0;
@@ -312,6 +322,7 @@ async function refresh() {
   document.querySelectorAll('button,input').forEach(el => el.disabled = !online);
   $('enable').disabled = !online || driveEnabled;
   $('disable').disabled = !online;
+  $('trim-down').disabled = $('trim-up').disabled = !online || !state || state.trim === null;
   $('drive-forward').disabled = $('drive-backward').disabled = !online || !driveEnabled;
   $('turn-left').disabled = $('turn-right').disabled = !online || !driveEnabled;
   setTimeout(refresh, online ? 100 : 500);
