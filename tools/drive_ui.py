@@ -76,7 +76,9 @@ class Robot:
         while self.running.is_set():
             direction, turn = self.inputs()
             with self.lock:
-                target, steer = direction * self.target_rpm, turn * self.turn_cmd
+                # While S is held the steer is flipped so reversing turns like a car: S+D swings the rear right.
+                # Unflipped, A/D spin the robot the same way at any speed, so S+D swung the rear left.
+                target, steer = direction * self.target_rpm, turn * self.turn_cmd * (-1 if direction < 0 else 1)
             command =f"DRIVE {target:.1f} {steer:.1f}" if target or steer else "STOP"
             if command != last:
                 print(f"> {command}  @{time.time():.3f}", flush=True)   # logged once per change, for the drive analysis
