@@ -30,6 +30,15 @@ class EnvConfig:
     action_rate_limit: float = 0.25  # largest command change per policy step
     integral_leak_s: float = 20.0    # wheel-rpm integral forgets over this time
     integral_limit: float = 2.0      # wheel revolutions
+    ref_reset: bool = False          # restart the position reference (integral and x0) at the robot on each target change and,
+                                     # after a change to 0, every tick until the wheel reads below ref_settle_rpm or ref_settle_s
+                                     # has passed, so it holds where it stopped; off = the reference integrates the target forever
+    ref_settle_rpm: float = 5.0
+    ref_settle_s: float = 1.5
+    stop_zero_p: float = 0.0         # training only: when a target change to 0 has ramped down, with this probability zero the
+                                     # integral and restart the reward's position reference at the robot (the waypoint page's RL_ZERO)
+    x0_leash: bool = False           # keep the reward's position reference within integral_limit wheel turns of the robot, as far
+                                     # as the policy's clipped integral can show; off = the reference can run away without bound
     init_pitch_deg: float = 5.0
     init_rate_dps: float = 20.0
     init_speed: float = 0.3          # m/s
@@ -51,6 +60,12 @@ class EnvConfig:
     l1_spin_scale: float = 1.0       # m/s of that spin at which the penalty is full
     l1_pos: float = 0.0              # weight on the true distance from where the episode started (drift)
     l1_pos_scale: float = 0.5        # m at which that penalty is full
+    # Second, wide-scale copies of the speed and drift penalties (0 = off, old behaviour): the narrow ones are full at
+    # 0.25 m/s / 0.3 m in settle_run, so past that a push recovery earns nothing for moving less or ending nearer.
+    l1_vel_wide: float = 0.0         # weight on |speed error|, full at l1_v_wide_scale
+    l1_v_wide_scale: float = 1.5     # m/s
+    l1_pos_wide: float = 0.0         # weight on the distance from the episode start, full at l1_pos_wide_scale
+    l1_pos_wide_scale: float = 2.0   # m
     # Stillness when calm (no push, hand hold or sudden change for still_after_s, and lean_slow_s into the episode):
     l1_lean: float = 0.0             # weight on slow lean: |true pitch low-passed over lean_fast_s - low-passed over lean_slow_s|
     l1_lean_scale: float = 0.0175    # rad at which that penalty is full (1 deg)
@@ -68,6 +83,7 @@ class EnvConfig:
     l1_zero_rpm: float = 0.0         # weight on |measured wheel rpm|
     zero_rpm_scale: float = 5.0      # rpm at which that penalty is full
     zero_settle_s: float = 1.0       # s after the target reaches 0 before those count
+    push_grace_s: float = 0.0        # s after a push or hand hold ends before those count again (0 = old behaviour)
     gentle_start_frac: float = 0.0   # share of episodes that start near upright and still (initial ranges x 0.1)
     push_shape: bool = False         # random pushes rise and fall over their length, with a hand shake on top
     dz_comp: float = 0.0             # firmware DZ_COMP: added to every nonzero command sent (the policy's history keeps the command without it)
@@ -116,6 +132,9 @@ class BalanceEnv:
         self.target = np.zeros(n)          # target wheel rpm
         self.target_next = np.zeros(n)     # plant time of the next target change
         self.target_goal = np.zeros(n)     # value the target ramps to (target_accel_rpm_s > 0)
+        self.stop_zero = np.zeros(n, bool) # stop_zero_p: zero the reference when this robot's target reaches 0
+        self.ref_target = np.zeros(n)      # ref_reset: target the last step ended on
+        self.settle_left = np.zeros(n, dtype=int)   # ref_reset: ticks the reference keeps following the robot after a stop
         self.lean_fast = np.zeros(n)
         self.lean_slow = np.zeros(n)
         self.x_anchor = np.zeros(n)
@@ -162,10 +181,26 @@ class BalanceEnv:
             if c.target_accel_rpm_s:
                 step = c.target_accel_rpm_s * c.policy_dt
                 self.target += np.clip(self.target_goal - self.target, -step, step)
+            if c.stop_zero_p:
+                hit = self.stop_zero & (self.target == 0.0)
+                self.integral = np.where(hit, 0.0, self.integral)
+                self.x0 = np.where(hit, pl.qpos[:, 0], self.x0)
+                self.stop_zero &= ~hit
+        if c.ref_reset:   # same rule as the exported C: compare with the target the last step ended on
+            changed = self.target != self.ref_target
+            restart = changed | (self.settle_left > 0)
+            self.settle_left = np.where(changed, np.where(self.target == 0.0, int(round(c.ref_settle_s / c.policy_dt)), 0),
+                                        np.where((self.settle_left > 0) & (np.abs(rpm) >= c.ref_settle_rpm), self.settle_left - 1, 0))
+            self.integral = np.where(restart, 0.0, self.integral)
+            self.x0 = np.where(restart, pl.qpos[:, 0], self.x0)
+            self.ref_target = self.target.copy()
         self.hist[:, :-1] = self.hist[:, 1:]
         self.hist[:, -1] = self._frame(slice(None))
 
         truth = pl.truth()
+        if c.x0_leash:
+            reach = c.integral_limit * 2.0 * np.pi * pl.p["wheel_radius"]
+            self.x0 = np.clip(self.x0, truth["position"] - reach, truth["position"] + reach)
         terminated = np.abs(truth["pitch"]) > np.radians(c.max_tilt_deg)
         terminated |= ~np.isfinite(truth["pitch"])
         truncated = ~terminated & (pl.t >= c.episode_s - 1e-9)
@@ -185,7 +220,7 @@ class BalanceEnv:
         if c.l1_zero_v or c.l1_zero_rate or c.l1_zero_rpm:
             at_zero = (self.target == 0.0) & (self.target_goal == 0.0)
             self.zero_since = np.where(at_zero, self.zero_since, pl.t)
-            quiet = at_zero & (pl.t - self.zero_since >= c.zero_settle_s) & (pl.t >= pl.push_until) & (pl.t >= pl.hand_until)
+            quiet = at_zero & (pl.t - self.zero_since >= c.zero_settle_s) & (pl.t >= pl.push_until + c.push_grace_s) & (pl.t >= pl.hand_until + c.push_grace_s)
             zero_terms = np.where(quiet, c.l1_zero_v * np.minimum(np.abs(truth["speed"]) / c.zero_v_scale, 1.0)
                                   + c.l1_zero_rate * np.minimum(np.abs(truth["pitch_rate"]) / c.zero_rate_scale, 1.0)
                                   + c.l1_zero_rpm * np.minimum(np.abs(rpm) / c.zero_rpm_scale, 1.0), 0.0)
@@ -199,13 +234,15 @@ class BalanceEnv:
             reward = 1.0 - c.shape_weight * (1.0 - np.exp(-pen))
         elif c.reward_form == "l1":
             l1_norm = max(1.0, c.l1_vel + c.l1_rate + c.l1_dcmd + c.l1_hold + c.l1_spin + c.l1_pos + c.l1_lean + c.l1_sway
-                                + c.l1_zero_v + c.l1_zero_rate + c.l1_zero_rpm) if c.l1_normalize else 1.0
+                                + c.l1_zero_v + c.l1_zero_rate + c.l1_zero_rpm + c.l1_vel_wide + c.l1_pos_wide) if c.l1_normalize else 1.0
             reward = 1.0 - (c.l1_vel * np.minimum(np.abs(speed_err) / c.l1_v_scale, 1.0)
                             + c.l1_rate * np.minimum(np.abs(truth["pitch_rate"]) / c.l1_rate_scale, 1.0)
                             + c.l1_dcmd * np.minimum(np.abs(self.u - u_prev) / 0.25, 1.0)
                             + c.l1_hold * np.minimum(np.abs(self.integral) / c.l1_hold_scale, 1.0)
                             + c.l1_spin * np.minimum(np.abs(truth["slip"]) / c.l1_spin_scale, 1.0)
                             + c.l1_pos * np.minimum(np.abs(truth["position"] - self.x0) / c.l1_pos_scale, 1.0)
+                            + c.l1_vel_wide * np.minimum(np.abs(speed_err) / c.l1_v_wide_scale, 1.0)
+                            + c.l1_pos_wide * np.minimum(np.abs(truth["position"] - self.x0) / c.l1_pos_wide_scale, 1.0)
                             + still_terms + zero_terms) / l1_norm
         else:
             reward = 1.0 - pen
@@ -240,6 +277,9 @@ class BalanceEnv:
         self.integral[idx] = 0.0
         self.target[idx] = 0.0
         self.target_goal[idx] = 0.0
+        self.stop_zero[idx] = False
+        self.ref_target[idx] = 0.0
+        self.settle_left[idx] = 0
         if c.target_rpm_max:   # drawn only when on, so seeded runs without a target are as before
             self.target_next[idx] = self.plant.t[idx] + rng.uniform(c.target_hold_min_s, c.target_hold_max_s, m)
         self.ep_return[idx] = 0.0
@@ -261,6 +301,7 @@ class BalanceEnv:
             return
         new = self.rng.uniform(-1, 1, m) * c.target_rpm_max
         new = np.where(self.rng.random(m) < c.target_zero_frac, 0.0, new)
+        self.stop_zero[idx] = (new == 0.0) & (self.target[idx] != 0.0) & (self.rng.random(m) < c.stop_zero_p)
         if c.target_accel_rpm_s:
             self.target_goal[idx] = new
         else:

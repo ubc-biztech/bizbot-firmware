@@ -1,11 +1,20 @@
-"""Drive BizBot from a browser page: W/S sets the RL policy's target wheel speed, A/D steers.
+"""Drive BizBot to waypoints from a browser page: click points on the map, press Go, and the robot follows them with
+pure pursuit on its own dead reckoning. The navigation runs ON THE ROBOT (firmware/src/control/Navigator.cpp; the sim
+robot runs the same code): this page uploads the path once (NAV_CLEAR, NAV_POINT ..., NAV_GO) and shows what the robot
+reports, so Wi-Fi delays do not reach the steering or the stops.
 
     .venv/bin/python -u tools/drive_ui.py --transport wifi      (what `make drive` runs)
 
-Owns the robot connection (same transports as keyboard_controls.py), sends ENABLE on connect and
-keeps the link alive with DRIVE/STOP only, and serves the page in drive_ui.html. Every robot line is printed as
-`< line`, so piping through tee gives the same log as keyboard_controls.py. Ctrl-C sends DISABLE.
-The page opens by itself unless a tab from an earlier run is still open (it reconnects).
+Owns the robot connection (same transports as keyboard_controls.py), sends ENABLE on connect and keeps the link alive
+(STOP while idle, NAV_KEEP while navigating: the robot stops navigating after 3 s with no command), and serves the page
+in drive_ui.html. Every robot line is printed as `< line`, so piping through tee gives the same log as
+keyboard_controls.py; keepalives are printed once per change, the robot's navigation events (NAV lines) as `# NAV ...`,
+and each Go as `# NAV go: ...` with the waypoints and settings. Ctrl-C sends DISABLE. The page opens by itself unless a
+tab from an earlier run is still open (it reconnects).
+
+Pose: the robot's (NV lines, 10 per second): x forward and y left of where it stood at connect (or "Set origin"),
+heading counter-clockwise in degrees. The robot stops navigating if the page stops polling for 1 s (NAV_STOP from
+here), on Stop, Space, DISABLE, or a dropped connection.
 """
 
 import argparse
@@ -18,16 +27,53 @@ import webbrowser
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 import serial
 
 from keyboard_controls import DEFAULT_WIFI_HOST, DEFAULT_WIFI_PORT, open_transport
 
-SEND_INTERVAL_S = 0.2      # DRIVE/STOP keepalive, as keyboard_controls.py; the firmware disables after 500 ms
-INPUT_EXPIRY_S = 0.35      # held keys count only while the page keeps repeating them
+SEND_INTERVAL_S = 0.2      # keepalive (STOP idle, NAV_KEEP navigating), as keyboard_controls.py
+TELEMETRY_STALE_S = 0.5    # no NV line for this long: the pose shown is stale
+PAGE_STALE_S = 1.0         # the page stopped polling (closed, hidden, frozen) while navigating: stop
+GO_CONFIRM_S = 3.0         # the robot has not reported navigating this long after Go: give up waiting
 MAX_TARGET_RPM = 150.0     # firmware limits (config.h)
 MAX_TURN_COMMAND = 200.0
+DEFAULT_WHEEL_MM = 160.0
+MAX_WAYPOINTS = 32         # Navigator.h MAX_POINTS
+MAX_COORD_M = 100.0
+ACTIVE = ("driving", "turning", "settling", "correcting")   # robot navigation states that drive it
+TRAIL_STEP_M = 0.02
+TRAIL_MAX = 5000
 QUIET_REPLIES = ("OK STOP", "OK DRIVE")
+
+# name: (default, min, max), as the robot's (Navigator.cpp PARAMS); sent with NAV_SET
+PARAMS = {
+    "cruise_rpm": (40.0, 0.0, MAX_TARGET_RPM),   # wheel speed along the path
+    "lookahead_m": (0.6, 0.2, 3.0),              # pure pursuit lookahead
+    "arrive_m": (0.15, 0.05, 1.0),               # within this of the last waypoint: done
+    "slow_m": (1.0, 0.0, 3.0),                   # slow down over this distance before the stop point ...
+    "min_rpm": (15.0, 0.0, 60.0),                # ... to this approach speed (also the correction speed)
+    "stop_lead_m": (0.08, 0.0, 0.6),             # start the stop this far before the point (plus the ramp's roll)
+    "ramp_rpm_s": (25.0, 5.0, 300.0),            # fastest rise of the commanded speed (the policy speeds up ~20-25 rpm/s)
+    "turn_rpm": (15.0, 0.0, 60.0),               # speed while turning toward a target far off the nose
+    "max_turn_dps": (45.0, 5.0, 90.0),           # yaw rate limit (also limited to what the steer limit gives)
+    "max_steer": (60.0, 0.0, MAX_TURN_COMMAND),  # steer limit at 60 rpm and faster
+    "max_steer_slow": (120.0, 0.0, MAX_TURN_COMMAND),   # steer limit at 20 rpm and slower
+    "kff": (3.0, 0.0, 20.0),                     # steer per deg/s of wanted yaw rate (1 / 0.32 measured)
+    "kp": (1.0, 0.0, 20.0),                      # steer per deg/s of yaw-rate error
+    "ki": (0.5, 0.0, 20.0),                      # steer per deg of accumulated yaw-rate error
+}
+
+
+_print_lock = threading.Lock()
+
+
+def say(text):
+    """One whole line to stdout (the log): the receive and keepalive threads both print, and print() writes the text
+    and its newline separately, so unlocked lines could merge."""
+    with _print_lock:
+        print(text, flush=True)
 
 
 class Robot:
@@ -37,19 +83,32 @@ class Robot:
         self.running.set()
         self.lock = threading.Lock()
         self.write_lock = threading.Lock()
-        self.target_rpm = 40.0       # W/S target while held
-        self.turn_cmd = 40.0         # A/D steer while held
-        self.direction = 0
-        self.turn = 0
-        self.sequence = -1
-        self.input_at = 0.0
-        self.sent = (0.0, 0.0)       # target rpm and steer in the last keepalive
+        self.command_lock = threading.RLock()   # a keepalive's choice and send, or a whole Go upload, go out together
         self.rl = None               # latest RL line: pitch, wheel rpm, battery, command, policy us
         self.rl_at = 0.0
         self.enabled = False         # from the OK ENABLED / OK DISABLED / ERR DISABLED replies
+        self.trim = None             # pitch trim (deg) from the STATE / OK SET_TRIM / OK ZERO_IMU replies
+        self.trim_sent = None        # last trim sent with SET_TRIM, to 4 decimals
+        self.wheel_mm = DEFAULT_WHEEL_MM
+        self.sim = False             # the far end said sim=1 (model/mj/sim_robot.py)
+        self.onboard = None          # the robot navigates itself (STATE nav=1); None until STATE arrives
         self.log = deque(maxlen=40)
         self.log_seq = 0
         self.page_seen = 0.0
+        self.params = {name: spec[0] for name, spec in PARAMS.items()}
+        # what the robot reports (NV lines)
+        self.nv = None
+        self.nv_at = 0.0
+        self.x = self.y = self.heading = 0.0
+        self.trail = []
+        self.trail_epoch = 1
+        # navigation, as seen from here
+        self.waypoints = []
+        self.path = None             # start pose + waypoints of the last Go, for the map
+        self.navigating = False      # from Go until the robot reports it is done (keepalive: NAV_KEEP, not STOP)
+        self.go_at = 0.0
+        self.seen_active = False     # the robot has reported an active state since Go
+        self.nav_reason = ""
 
     def note(self, text):
         with self.lock:
@@ -58,37 +117,18 @@ class Robot:
             self.log_seq += 1
             self.log.append((self.log_seq, text))
 
+    def event(self, text):
+        say(f"# NAV {text}  @{time.time():.3f}")
+        self.note("NAV " + text)
+
     def send(self, command, echo=True):
         if echo:
-            print(">", command, flush=True)
+            say(f"> {command}")
             self.note("> " + command)
         with self.write_lock:
             self.transport.send_line(command)
 
-    def inputs(self):
-        with self.lock:
-            live = time.monotonic() - self.input_at <= INPUT_EXPIRY_S
-            return (self.direction, self.turn) if live else (0, 0)
-
-    def keepalive_loop(self):
-        last = None
-        while self.running.is_set():
-            direction, turn = self.inputs()
-            with self.lock:
-                target, steer = direction * self.target_rpm, turn * self.turn_cmd
-            command = f"DRIVE {target:.1f} {steer:.1f}" if target or steer else "STOP"
-            if command != last:
-                print(f"> {command}  @{time.time():.3f}", flush=True)   # logged once per change, for the drive analysis
-                last = command
-            try:
-                self.send(command, echo=False)
-            except (OSError, serial.SerialException) as error:
-                print(f"Connection lost while sending: {error}", file=sys.stderr, flush=True)
-                self.running.clear()
-                return
-            with self.lock:
-                self.sent = (target, steer)
-            time.sleep(SEND_INTERVAL_S)
+    # ---- telemetry -------------------------------------------------------------------------------------------------
 
     def receive_loop(self):
         while self.running.is_set():
@@ -101,15 +141,58 @@ class Robot:
             line = line.strip() if line else ""
             if not line or line in QUIET_REPLIES:
                 continue
-            print("<", line, flush=True)
+            say(f"< {line}")
             if line.startswith("RL "):
                 self.read_rl(line)
                 continue
+            if line.startswith("DX "):
+                continue
+            if line.startswith("NV "):
+                self.read_nv(line)
+                continue
+            if line.startswith("NAV "):
+                self.read_nav_event(line[4:])
+                continue
+            if line.startswith(("STATE ", "OK SET_TRIM ", "OK ZERO_IMU ")):
+                self.read_trim(line)
+            if line.startswith("STATE "):
+                self.read_wheel(line)
+                self.sim = " sim=1" in line   # model/mj/sim_robot.py, not the robot
+                self.onboard = " nav=1" in line
+            if line.startswith("ERR ") and self.navigating and not self.seen_active:
+                with self.lock:   # NAV_GO (or an upload line before it) was refused
+                    self.navigating = False
+                    self.nav_reason = f"robot refused: {line}"
             if line == "OK ENABLED":
                 self.enabled = True
-            elif line in ("OK DISABLED", "ERR DISABLED"):
+            elif line in ("OK DISABLED", "ERR DISABLED") or line.startswith("FAULT"):
                 self.enabled = False
             self.note(line)
+
+    def read_trim(self, line):
+        for part in line.split():
+            if part.startswith("trim="):
+                try:
+                    value = float(part[5:])
+                except ValueError:
+                    return
+                if math.isfinite(value):
+                    with self.lock:   # the robot echoes 2 decimals but keeps what was sent: keep the exact value if it matches
+                        sent = self.trim_sent
+                        self.trim = sent if sent is not None and abs(round(sent, 2) - value) < 0.006 else value
+                return
+
+    def read_wheel(self, line):
+        for part in line.split():
+            if part.startswith("wheel_mm="):
+                try:
+                    value = float(part[9:])
+                except ValueError:
+                    return
+                if math.isfinite(value) and 50.0 <= value <= 500.0:
+                    with self.lock:
+                        self.wheel_mm = value
+                return
 
     def read_rl(self, line):
         # RL <ms> <pitch_deg> <accel_fwd> <wheel_rpm> <battery_v> <pid_cmd> <rl_cmd> <us>
@@ -121,59 +204,204 @@ class Robot:
         with self.lock:
             self.rl, self.rl_at = rl, time.monotonic()
 
+    def read_nv(self, line):
+        # NV <ms> <state> <x> <y> <heading> <target> <steer> <dist_goal> <passed> <corrections> <w_des> <w_meas>
+        #    <lookahead x> <lookahead y> <owed m>
+        parts = line.split()
+        try:
+            v = [float(x) for x in parts[3:]]
+            nv = {"state": parts[2], "x": v[0], "y": v[1], "heading": v[2], "target": v[3], "steer": v[4],
+                  "dist_goal": v[5], "passed": int(v[6]), "corrections": int(v[7]), "w_des": v[8], "w_meas": v[9],
+                  "lookahead": [v[10], v[11]], "owed": v[12]}
+        except (ValueError, IndexError):
+            return
+        with self.lock:
+            self.nv, self.nv_at = nv, time.monotonic()
+            self.x, self.y, self.heading = nv["x"], nv["y"], nv["heading"]
+            if nv["state"] in ACTIVE:
+                if self.navigating:
+                    self.seen_active = True
+            elif self.navigating and (self.seen_active or time.monotonic() - self.go_at > GO_CONFIRM_S):
+                self.navigating = False   # the robot is done (or never started)
+            if not self.trail or math.hypot(self.x - self.trail[-1][0], self.y - self.trail[-1][1]) >= TRAIL_STEP_M:
+                self.trail.append((round(self.x, 3), round(self.y, 3)))
+                if len(self.trail) > TRAIL_MAX:
+                    self.trail = self.trail[len(self.trail) // 2:]
+                    self.trail_epoch += 1
+
+    def read_nav_event(self, text):
+        self.event(text)
+        if text.startswith(("arrived: ", "stopped: ")):
+            with self.lock:
+                self.nav_reason = text.split(": ", 1)[1]
+
     def is_enabled(self):
         return self.enabled or time.monotonic() - self.rl_at <= 0.5
 
-    def snapshot(self):
-        direction, turn = self.inputs()
+    # ---- navigation ------------------------------------------------------------------------------------------------
+
+    def stop_nav(self, reason):
+        with self.command_lock:
+            with self.lock:
+                was = self.navigating
+                self.navigating = False
+                if was:
+                    self.nav_reason = reason
+            self.send("NAV_STOP")
+        if was:
+            say(f"# NAV page: {reason}  @{time.time():.3f}")
+
+    def start_nav(self):
+        with self.lock:
+            if self.navigating:
+                return
+            if not self.waypoints:
+                raise ValueError("No waypoints")
+            if self.onboard is False:
+                raise ValueError("This robot firmware cannot navigate by itself: flash the current firmware")
+            if not self.is_enabled() or time.monotonic() - self.nv_at > TELEMETRY_STALE_S:
+                raise ValueError("Not balancing")
+            points = [list(p) for p in self.waypoints]
+            start = (self.x, self.y, self.heading)
+            params = dict(self.params)
+        with self.command_lock:   # no STOP keepalive can land between NAV_GO and the next NAV_KEEP
+            self.send("NAV_CLEAR")
+            for px, py in points:
+                self.send(f"NAV_POINT {px:.3f} {py:.3f}")
+            for key, value in params.items():
+                self.send(f"NAV_SET {key} {value:.4f}", echo=False)
+            with self.lock:
+                self.path = [[start[0], start[1]]] + points
+                self.navigating, self.seen_active, self.go_at, self.nav_reason = True, False, time.monotonic(), ""
+            self.send("NAV_GO")
+        settings = json.dumps({k: round(v, 3) for k, v in params.items()})
+        self.event(f"go: {len(points)} waypoints from x {start[0]:.2f} y {start[1]:.2f} heading {start[2]:.0f}: "
+                   f"{json.dumps(points)} settings {settings}")
+
+    def keepalive_loop(self):
+        last = None
+        while self.running.is_set():
+            with self.lock:
+                page_gone = self.navigating and time.monotonic() - self.page_seen > PAGE_STALE_S
+            if page_gone:
+                self.stop_nav("page closed or hidden")
+            with self.command_lock:
+                with self.lock:
+                    command = "NAV_KEEP" if self.navigating else "STOP"
+                if command != last:
+                    say(f"> {command}  @{time.time():.3f}")   # logged once per change
+                    last = command
+                try:
+                    self.send(command, echo=False)
+                except (OSError, serial.SerialException) as error:
+                    print(f"Connection lost while sending: {error}", file=sys.stderr, flush=True)
+                    self.running.clear()
+                    return
+            time.sleep(SEND_INTERVAL_S)
+
+    # ---- page ------------------------------------------------------------------------------------------------------
+
+    def snapshot(self, epoch, have):
+        now = time.monotonic()
         with self.lock:
             enabled = self.is_enabled()
-            rl = self.rl if time.monotonic() - self.rl_at <= 0.5 else None   # RL lines stop when disabled
-            pitch = rl["pitch"] if rl else None
+            rl = self.rl if now - self.rl_at <= 0.5 else None   # RL lines stop when disabled
             rpm = rl["wheel_rpm"] if rl else None
-            diameter_m = 0.160
-            target, steer = self.sent
+            diameter_m = self.wheel_mm / 1000.0
+            nv = self.nv if self.nv and now - self.nv_at <= TELEMETRY_STALE_S else None
+            robot_state = nv["state"] if nv else "idle"
+            nav_state = "driving" if self.navigating and robot_state not in ACTIVE else robot_state
+            target, steer = (nv["target"], nv["steer"]) if nv else (0.0, 0.0)
             status = ("Disabled" if not enabled else
-                      "Driving" if direction else "Turning" if turn else "Balancing")
+                      "Turning to the path" if nav_state == "turning" else
+                      "Following waypoints" if nav_state in ACTIVE else "Balancing")
+            start = have if epoch == self.trail_epoch and 0 <= have <= len(self.trail) else 0
+            nav = {"state": nav_state, "reason": self.nav_reason,
+                   "path": self.path if nav_state in ACTIVE else None}
+            if nv and nav_state in ACTIVE:
+                nav.update(passed=nv["passed"], corrections=nv["corrections"], w_des=nv["w_des"], w_meas=nv["w_meas"],
+                           remaining=nv["dist_goal"], dist_goal=nv["dist_goal"], lookahead=nv["lookahead"])
             return {
-                "connected": self.running.is_set(), "link": self.transport.description,
-                "enabled": enabled, "status": status,
-                "target_rpm": self.target_rpm, "turn_cmd": self.turn_cmd,
+                "connected": self.running.is_set(), "link": self.transport.description, "sim": self.sim,
+                "enabled": enabled, "status": status, "trim": self.trim,
                 "target": target, "steer": steer,
-                "pitch": pitch, "wheel_rpm": rpm,
+                "pitch": rl["pitch"] if rl else None, "wheel_rpm": rpm,
                 "speed": rpm / 60.0 * math.pi * diameter_m if rpm is not None else None,
                 "target_speed": target / 60.0 * math.pi * diameter_m,
                 "battery": rl["battery"] if rl else None,
                 "command": rl["command"] if rl else None,
                 "policy_us": rl["policy_us"] if rl else None,
+                "pose": {"x": self.x, "y": self.y, "heading": self.heading, "live": nv is not None, "gaps": 0},
+                "yaw_rate": nv["w_meas"] if nv else 0.0,
+                "owed_m": nv["owed"] if nv else 0.0,
+                "trail": {"epoch": self.trail_epoch, "start": start, "points": self.trail[start:]},
+                "waypoints": self.waypoints,
+                "nav": nav,
+                "params": self.params,
                 "log": list(self.log),
             }
 
     def command(self, data):
         name = data["name"]
-        if name == "drive":
-            direction, turn, sequence = data["direction"], data.get("turn", 0), data["sequence"]
-            if type(direction) is not int or direction not in (-1, 0, 1):
-                raise ValueError("Invalid direction")
-            if type(turn) is not int or turn not in (-1, 0, 1):
-                raise ValueError("Invalid turn")
-            if type(sequence) is not int or not 0 <= sequence < 2**53:
-                raise ValueError("Invalid sequence")
-            with self.lock:
-                if sequence > self.sequence:
-                    self.direction, self.turn, self.sequence = direction, turn, sequence
-                    self.input_at = time.monotonic()
-        elif name in ("enable", "disable"):
-            with self.lock:
-                self.direction = self.turn = 0
+        if name in ("enable", "disable"):
+            if name == "disable":
+                with self.lock:
+                    self.navigating = False
             self.send(name.upper())
-        elif name in ("target_rpm", "turn_cmd"):
-            value = float(data["value"])
-            limit = MAX_TARGET_RPM if name == "target_rpm" else MAX_TURN_COMMAND
-            if not math.isfinite(value) or not 0 <= value <= limit:
+        elif name == "go":
+            self.start_nav()
+        elif name == "stop":
+            self.stop_nav("stopped from the page")
+        elif name == "waypoints":
+            points = data["points"]
+            if not isinstance(points, list) or len(points) > MAX_WAYPOINTS:
+                raise ValueError(f"At most {MAX_WAYPOINTS} waypoints")
+            clean = []
+            for point in points:
+                if not isinstance(point, list) or len(point) != 2:
+                    raise ValueError("Invalid waypoint")
+                px, py = float(point[0]), float(point[1])
+                if not (math.isfinite(px) and math.isfinite(py)) or max(abs(px), abs(py)) > MAX_COORD_M:
+                    raise ValueError("Invalid waypoint")
+                clean.append([round(px, 3), round(py, 3)])
+            with self.lock:
+                if self.navigating:
+                    raise ValueError("Stop before editing waypoints")
+                self.waypoints = clean
+        elif name == "origin":
+            with self.lock:
+                if self.navigating:
+                    raise ValueError("Stop before moving the origin")
+                self.x = self.y = self.heading = 0.0
+                self.trail = []
+                self.trail_epoch += 1
+                self.path = None
+                self.nav_reason = ""
+            self.send("NAV_ORIGIN")
+        elif name == "param":
+            key, value = data["key"], float(data["value"])
+            if key not in PARAMS or not math.isfinite(value) or not PARAMS[key][1] <= value <= PARAMS[key][2]:
                 raise ValueError("Invalid value")
             with self.lock:
-                setattr(self, name, value)
+                self.params[key] = value
+            self.send(f"NAV_SET {key} {value:.4f}")   # applies at once, also mid-run
+        elif name == "trim_step":
+            step = float(data["value"])
+            if not math.isfinite(step) or abs(step) > 1.0:
+                raise ValueError("Invalid value")
+            with self.lock:
+                if self.trim is None:
+                    raise ValueError("Trim not known yet")
+                self.trim = self.trim_sent = round(self.trim + step, 4)   # the robot's OK SET_TRIM reply confirms it
+                trim = self.trim
+            self.send(f"SET_TRIM {trim:.4f}")
+        elif name == "trim_set":
+            trim = round(float(data["value"]), 4)
+            if not math.isfinite(trim) or not -15.0 <= trim <= 15.0:   # the firmware's SET_TRIM range
+                raise ValueError("Trim must be within -15..15 deg")
+            with self.lock:
+                self.trim = self.trim_sent = trim
+            self.send(f"SET_TRIM {trim:.4f}")
         else:
             raise ValueError("Unknown command")
 
@@ -195,11 +423,18 @@ def serve(robot, ui_port):
             self.wfile.write(body)
 
         def do_GET(self):
-            if self.path == "/":
+            parts = urlparse(self.path)
+            if parts.path == "/":
                 self.reply(200, page, "text/html; charset=utf-8")
-            elif self.path == "/state":
+            elif parts.path == "/state":
+                query = parse_qs(parts.query)
+                try:
+                    epoch = int(query.get("epoch", ["0"])[0])
+                    have = int(query.get("have", ["0"])[0])
+                except ValueError:
+                    epoch = have = 0
                 robot.page_seen = time.monotonic()
-                self.reply(200, json.dumps(robot.snapshot()).encode())
+                self.reply(200, json.dumps(robot.snapshot(epoch, have)).encode())
             else:
                 self.reply(404, b"{}")
 
@@ -212,11 +447,12 @@ def serve(robot, ui_port):
                 return
             try:
                 size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= 1024:
+                if not 0 < size <= 16384:
                     raise ValueError("Invalid request size")
                 robot.command(json.loads(self.rfile.read(size)))
-            except (ValueError, TypeError, KeyError, AttributeError):
-                self.reply(400, b'{"error":"Invalid control value"}')
+            except (ValueError, TypeError, KeyError, AttributeError) as error:
+                message = str(error) if isinstance(error, ValueError) and str(error)[:1].isupper() else "Invalid control value"
+                self.reply(400, json.dumps({"error": message}).encode())
                 return
             except (OSError, serial.SerialException):
                 self.reply(503, b'{"error":"Robot connection lost"}')
@@ -230,7 +466,7 @@ def serve(robot, ui_port):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Browser drive page for BizBot.")
+    parser = argparse.ArgumentParser(description="Browser waypoint drive page for BizBot.")
     parser.add_argument("--transport", choices=("serial", "wifi"), default="serial",
                         help="control connection to use (default: serial)")
     parser.add_argument("--serial-port", help="USB serial device; auto-detected when omitted")
@@ -259,6 +495,10 @@ def main():
         sys.exit(1)
     try:
         robot.send("ENABLE")
+        robot.send("GET_STATE")   # its reply carries the saved pitch trim, the wheel size and nav=1
+        robot.send("NAV_ORIGIN")  # the map starts where the robot stands now
+        for key, value in robot.params.items():   # the robot navigates with the page's settings
+            robot.send(f"NAV_SET {key} {value:.4f}", echo=False)
         threads = [threading.Thread(target=f, daemon=True) for f in (robot.keepalive_loop, robot.receive_loop)]
         for t in threads:
             t.start()

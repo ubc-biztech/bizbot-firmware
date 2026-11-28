@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdint.h>
+
 class Imu {
 public:
     bool begin();
@@ -10,7 +12,11 @@ public:
     float getPitchRateDegPerSec() const;
     float getForwardAcceleration() const { return forwardAcceleration; }
     float rawAccelX = 0, rawAccelY = 0, rawAccelZ = 0;
-    float rawRoll = 0, rawPitch = 0;
+    float rawRoll = 0, rawPitch = 0, rawYaw = 0;
+    // Diagnostics (DX log line): packets taken, update() calls that threw bytes away without a packet,
+    // and when the newest packet was taken (micros()).
+    uint32_t packets = 0, badReads = 0;
+    unsigned long lastPacketUs() const { return lastSampleUs; }
 
 private:
     bool ready = false;

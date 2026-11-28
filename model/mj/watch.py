@@ -272,6 +272,8 @@ def main():
 
     threading.Thread(target=read_stdin, daemon=True).start()
     want = {"new": False, "mode": None}
+    # Scales each tick's added wheel creep in the policy's integral input (1 = as trained).
+    creep_gain = {"k": 1.0}
 
     def apply(cmd):
         pl, drive, turn = s.pl, s.drive, s.turn
@@ -283,6 +285,9 @@ def main():
             if parts[0] == "push_cmd":
                 if drive is not None:
                     drive.set_command(float(parts[1]))
+                return
+            elif parts[0] == "creep_gain":
+                creep_gain["k"] = float(np.clip(float(parts[1]), 0.0, 10.0))
                 return
             elif parts[0] == "creep_bias":
                 if drive is not None:
@@ -400,7 +405,7 @@ def main():
 
     def extra():
         return {"mode": s.mode, "modes": modes, "colors": {k: css(body_color(k, policies)) for k in modes},
-                "pid": list(gains), "name": s.name, "robot_info": robot_info()}
+                "pid": list(gains), "name": s.name, "robot_info": robot_info(), "creep_gain": creep_gain["k"]}
 
     text = {"robot": ""}
     describe()
@@ -457,8 +462,16 @@ def main():
                 pl.p['imu_mount_deg'][0] += drive.tilt_change()
                 if drive.has_target:
                     env.target[0] = drive.target
+            integral_before = float(env.integral[0])
             obs, _, term, _, _ = env.step(np.asarray(s.act(obs)).reshape(1))
             creep = drive.creep() if drive is not None else None
+            if creep is None and creep_gain["k"] != 1.0:
+                # As the env's leak, then k x this tick's added creep, clipped to the same limit.
+                c = env.cfg
+                kept = integral_before * np.exp(-c.policy_dt / c.integral_leak_s)
+                env.integral[0] = np.clip(kept + creep_gain["k"] * (env.integral[0] - kept),
+                                          -c.integral_limit, c.integral_limit)
+                obs[0, env.hist[0].size + 1] = env.integral[0] / c.integral_limit
             if creep is not None:
                 env.integral[0] = creep
                 obs[0, -1] = creep / env.cfg.integral_limit

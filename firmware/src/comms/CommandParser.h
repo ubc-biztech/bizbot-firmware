@@ -6,6 +6,8 @@
 class CommandParser {
 public:
     void update(Stream& input, Print& output, RobotState& state);
+    // Drop any partial line (a new connection must not inherit the old one's bytes).
+    void reset() { bufferLength = 0; discardingLine = false; }
 
 private:
     static constexpr size_t MAX_COMMAND_LENGTH = 64;
@@ -15,6 +17,12 @@ private:
     bool discardingLine = false;
 
     void handleCommand(
+        const char* command,
+        Print& output,
+        RobotState& state
+    );
+
+    void handleNavCommand(
         const char* command,
         Print& output,
         RobotState& state

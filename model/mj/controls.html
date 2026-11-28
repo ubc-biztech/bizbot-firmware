@@ -150,7 +150,7 @@ input[type=range] {width:100%;margin:2px 0 4px;accent-color:var(--blue-hi);heigh
 </main>
 <script>
 const $ = id => document.getElementById(id);
-const fields = [['target_rpm','W/S target speed (wheel rpm)',0,150,1],['push_cmd','W/S push (command, of ±1000)',0,200,1],['creep_bias','Creep bias (rev)',0,2,0.05],['tilt_bias','Tilt bias (°)',0,10,0.1],['turn_cmd','A/D push (command, of ±1000)',0,200,1],['com','COM forward offset (cm)',-15,15,0.1],['tilt','IMU mounting tilt (°)',-20,20,0.1],['lat','IMU latency (ms)',0,250,1]];
+const fields = [['target_rpm','W/S target speed (wheel rpm)',0,150,1],['push_cmd','W/S push (command, of ±1000)',0,200,1],['creep_bias','Creep bias (rev)',0,2,0.05],['tilt_bias','Tilt bias (°)',0,10,0.1],['turn_cmd','A/D push (command, of ±1000)',0,200,1],['creep_gain','Creep gain (× creep the policy sees)',0,10,0.1],['com','COM forward offset (cm)',-15,15,0.1],['tilt','IMU mounting tilt (°)',-20,20,0.1],['lat','IMU latency (ms)',0,250,1]];
 let online = false;
 let driveEnabled = false;
 let driveSequence = Date.now() * 1000;

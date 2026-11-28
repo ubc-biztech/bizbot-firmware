@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Bizbot drive</title>
+<title>Bizbot waypoints</title>
 <style>
 :root {
   color-scheme: dark;
@@ -36,60 +36,60 @@ body.resizing {cursor:col-resize;user-select:none}
 .hint {font-size:11px;color:var(--dim)}
 .side {display:flex;flex-direction:column;gap:12px;overflow:auto;min-height:0;padding-right:2px}
 .view-wrap {position:relative;background:#0B0D10;border-bottom:1px solid var(--line)}
-#trace {display:block;width:100%;height:min(52vh,460px)}
-.overlay {position:absolute;left:10px;top:10px;display:flex;gap:6px;pointer-events:none}
+#map {display:block;width:100%;height:min(60vh,560px);cursor:crosshair;touch-action:none}
+#map.panning {cursor:grabbing}
+#trace {display:block;width:100%;height:150px}
+.overlay {position:absolute;left:10px;top:10px;display:flex;gap:6px;pointer-events:none;flex-wrap:wrap}
 .chip {font:600 11px/1 var(--mono);padding:5px 8px;border-radius:2px;background:rgba(17,20,24,.78);border:1px solid var(--border);color:var(--muted);backdrop-filter:blur(4px)}
 .chip.warn {color:var(--orange);border-color:rgba(236,154,60,.5)}
+.chip.go {color:#fff;border-color:rgba(76,144,240,.6)}
+button.chip {pointer-events:auto;cursor:pointer} button.chip:hover {color:var(--text)}
 .kv {display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:0;margin:0}
 .kv div {padding:9px 12px;border-right:1px solid var(--line);border-bottom:1px solid var(--line)}
 .kv dt {font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--dim)} .kv dd {margin:3px 0 0;font:500 13px var(--mono);color:var(--text)}
 kbd {font:600 10px/1 var(--mono);color:var(--muted);background:var(--surface-3);border:1px solid var(--border);border-bottom-width:2px;border-radius:2px;padding:3px 5px}
 .keys {display:flex;gap:3px}
-.seg {display:flex;background:var(--bg);border:1px solid var(--border);border-radius:3px;padding:2px;gap:2px}
-.seg button {flex:1;background:transparent;border:0;color:var(--muted);font:600 12px var(--sans);padding:7px 0;border-radius:2px;cursor:pointer}
-.seg button:hover:not(:disabled) {color:var(--text);background:var(--surface-2)}
-.seg button.active {background:var(--surface-3);color:#fff}
-#drive-methods {flex-wrap:wrap}
-#drive-methods button {flex:1 1 30%;padding:7px 4px}
 .field {display:grid;grid-template-columns:1fr 92px;align-items:center;gap:8px}
 .field label {color:var(--muted);font-size:12px}
-.gains {display:grid;grid-template-columns:repeat(3,1fr) auto;gap:6px;align-items:end}
-.gains label {display:flex;flex-direction:column;gap:4px;font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--dim)}
 input[type=number] {width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:2px;padding:6px 8px;font:500 12px var(--mono);outline:none}
 input[type=number]:focus {border-color:var(--blue-hi);box-shadow:0 0 0 2px rgba(76,144,240,.25)}
 input[type=range] {width:100%;margin:2px 0 4px;accent-color:var(--blue-hi);height:14px}
 .btn {background:var(--surface-3);color:var(--text);border:1px solid var(--border);border-radius:2px;padding:8px 10px;font:600 12px var(--sans);cursor:pointer;user-select:none}
 .btn:hover:not(:disabled) {background:#383E47} .btn:disabled {opacity:.4;cursor:default}
 .btn.primary {background:var(--blue);border-color:var(--blue)} .btn.primary:hover:not(:disabled) {background:#215DB0}
-.btn.held {background:var(--blue-hi);border-color:var(--blue-hi);color:#fff}
-.pad {display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
-.pad .btn {display:flex;flex-direction:column;align-items:center;gap:2px;padding:8px 4px;touch-action:none}
-.pad .btn small {font:500 10px var(--sans);color:var(--dim)} .pad .btn.held small {color:#fff}
-.pad .gap {visibility:hidden}
+.btn.danger {background:var(--red);border-color:var(--red)} .btn.danger:hover:not(:disabled) {background:#AC2F33}
+.row {display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.row3 {display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
 .status {font:12px var(--mono);color:var(--muted);min-height:18px}
 .status.dim {color:var(--dim)}
 .note {font-size:11px;color:var(--dim);margin:0}
 .divider {height:1px;background:var(--line);margin:2px 0}
-#drive-pad:focus-visible {outline:1px solid var(--blue-hi);outline-offset:-1px}
-.legend {position:absolute;right:10px;top:10px;display:flex;gap:6px;pointer-events:none}
+.legend {position:absolute;right:10px;top:10px;display:flex;gap:6px}
+.legend .chip {pointer-events:none}
 .sw {display:inline-block;width:8px;height:2px;vertical-align:middle;margin-right:5px}
-.btn.danger {background:var(--red);border-color:var(--red)} .btn.danger:hover:not(:disabled) {background:#AC2F33}
-.row {display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.wps {margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:2px;max-height:180px;overflow:auto}
+.wps li {display:flex;align-items:center;justify-content:space-between;gap:8px;font:12px var(--mono);color:var(--muted);padding:3px 6px;border-radius:2px;background:var(--bg)}
+.wps li.passed {color:var(--dim)} .wps li.next {color:var(--text);box-shadow:inset 2px 0 0 var(--orange)}
+.wps button {background:none;border:0;color:var(--dim);font:600 13px var(--sans);cursor:pointer;padding:0 4px} .wps button:hover:not(:disabled) {color:var(--red-hi)}
 #log {font:11px/1.5 var(--mono);color:var(--muted);margin:0;white-space:pre-wrap;word-break:break-all;max-height:190px;overflow:auto}
 </style>
 <header class="topbar">
-  <div class="brand"><span class="mark"></span><span class="crumb">BIZBOT</span><span class="sep">/</span><span>Robot</span></div>
+  <div class="brand"><span class="mark"></span><span class="crumb">BIZBOT</span><span class="sep">/</span><span>Waypoints</span></div>
   <div class="top-right">
     <span id="mode-tag" class="tag">—</span>
     <span class="conn"><span id="dot" class="dot"></span><span id="status" role="status">Connecting…</span></span>
   </div>
 </header>
 <main class="app">
-  <section class="card" aria-label="Live">
-    <div class="card-head"><span class="title">Live</span><span id="link" class="hint"></span></div>
+  <section class="card" aria-label="Map">
+    <div class="card-head"><span class="title">Map</span><span id="link" class="hint"></span></div>
+    <div class="view-wrap">
+      <canvas id="map" aria-label="Robot position, trail and waypoints seen from above; click to add a waypoint"></canvas>
+      <div class="overlay"><span id="ctrl-chip" class="chip">—</span><span id="pose-chip" class="chip">—</span></div>
+      <div class="legend"><span id="grid-chip" class="chip">grid —</span><button id="fit" class="chip" type="button">Fit</button></div>
+    </div>
     <div class="view-wrap">
       <canvas id="trace" aria-label="Wheel speed, target and pitch over the last 20 seconds"></canvas>
-      <div class="overlay"><span id="ctrl-chip" class="chip">—</span></div>
       <div class="legend"><span class="chip"><i class="sw" style="background:var(--blue-hi)"></i>wheel rpm</span><span class="chip"><i class="sw" style="background:var(--muted)"></i>target rpm</span><span class="chip"><i class="sw" style="background:var(--red-hi)"></i>pitch °</span></div>
     </div>
     <dl id="robot-info" class="kv"></dl>
@@ -103,91 +103,109 @@ input[type=range] {width:100%;margin:2px 0 4px;accent-color:var(--blue-hi);heigh
         <p class="note">Enable starts balancing where the robot stands. Esc disables from anywhere on the page. Ctrl-C in the terminal disables and quits.</p>
       </div>
     </section>
-    <section class="card" id="drive-pad" tabindex="0" aria-label="Driving controls">
-      <div class="card-head"><span class="title">Drive</span><span class="keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span></div>
+    <section class="card" aria-label="Waypoints">
+      <div class="card-head"><span class="title">Waypoints</span><span class="keys"><kbd>Space</kbd></span></div>
       <div class="card-body">
-        <div class="pad">
-          <span class="gap"></span><button id="drive-forward" class="btn" disabled>W<small>forward</small></button><span class="gap"></span>
-          <button id="turn-left" class="btn" disabled>A<small>left</small></button>
-          <button id="drive-backward" class="btn" disabled>S<small>back</small></button>
-          <button id="turn-right" class="btn" disabled>D<small>right</small></button>
-        </div>
-        <p class="note">W/S sets the speed the policy drives at; release to stop. A/D adds a steer command.</p>
-        <div id="drive-status" class="status" role="status">Connecting…</div>
-        <div id="drive-speed" class="status dim">Target 0 rpm · estimated 0.00 m/s</div>
-        <div class="divider"></div>
-        <div id="drive-limit"></div>
+        <div class="row"><button id="go" class="btn primary">Go</button><button id="stop" class="btn danger">Stop</button></div>
+        <div class="row3"><button id="undo" class="btn">Undo</button><button id="clear" class="btn">Clear</button><button id="origin" class="btn">Set origin</button></div>
+        <div id="nav-status" class="status" role="status">Connecting…</div>
+        <div id="nav-detail" class="status dim"></div>
+        <ol id="wp-list" class="wps"></ol>
+        <p class="note">Click the map to add a waypoint, right-click one to remove it; scroll zooms, drag pans. The map starts where the robot stood when it connected, facing up. Go follows the points in order with pure pursuit and stops at the last one. Space stops (it keeps balancing); so does hiding or closing this tab.</p>
+      </div>
+    </section>
+    <section class="card" aria-label="Navigation settings">
+      <div class="card-head"><span class="title">Pure pursuit</span><span class="hint">Applies live</span></div>
+      <div class="card-body"><div id="params"></div></div>
+    </section>
+    <section class="card" aria-label="Pitch trim">
+      <div class="card-head"><span class="title">Pitch trim</span><span id="trim-value" class="hint">—</span></div>
+      <div class="card-body">
+        <div class="row"><button id="trim-down" class="btn">−0.1°</button><button id="trim-up" class="btn">+0.1°</button></div>
+        <div class="row"><input id="trim-input" type="number" min="-15" max="15" step="0.0001" aria-label="Trim in degrees" placeholder="e.g. 3.9200"><button id="trim-set" class="btn">Set</button></div>
+        <p class="note">The policy sees IMU pitch minus this trim (and minus the firmware's fixed 1.1°). Creeps forward: press +. Creeps back: press −. Saved on the robot.</p>
       </div>
     </section>
     <section class="card" aria-label="Robot log">
-      <div class="card-head"><span class="title">Robot log</span><span class="hint">Replies and faults</span></div>
+      <div class="card-head"><span class="title">Robot log</span><span class="hint">Replies, faults, navigation</span></div>
       <div class="card-body"><pre id="log"></pre></div>
     </section>
   </aside>
 </main>
 <script>
 const $ = id => document.getElementById(id);
-const fields = [['target_rpm','W/S target speed (wheel rpm)',0,150,1],['turn_cmd','A/D steer (command, of ±1000)',0,200,1]];
-let online = false;
-let driveEnabled = false;
-let driveSequence = Date.now() * 1000;
-const driveKeys = new Set();
+const params = [
+  ['cruise_rpm','Cruise speed (wheel rpm)',0,150,1],
+  ['lookahead_m','Lookahead (m)',0.2,3,0.05],
+  ['arrive_m','Arrive within (m)',0.05,1,0.01],
+  ['slow_m','Slow down over (m)',0,3,0.05],
+  ['min_rpm','Approach speed (rpm)',0,60,1],
+  ['stop_lead_m','Stop margin (m)',0,0.6,0.01],
+  ['ramp_rpm_s','Speed-up limit (rpm/s)',5,300,5],
+  ['turn_rpm','Speed while turning around (rpm)',0,60,1],
+  ['max_turn_dps','Turn rate limit (°/s)',5,90,1],
+  ['max_steer_slow','Steer limit at 20 rpm or slower (of ±200)',0,200,1],
+  ['max_steer','Steer limit at 60 rpm or faster (WASD used 40)',0,200,1],
+  ['kff','Steer per °/s wanted',0,20,0.1],
+  ['kp','Steer per °/s error',0,20,0.1],
+  ['ki','Steer per ° of error, summed',0,20,0.1]];
+let online = false, enabled = false, navigating = false, state = null;
+let waypoints = [];            // [[x, y]] in metres, x forward and y left of the origin
+let wpEditedAt = 0;            // the page's list wins over the robot's for a moment after an edit
 const pending = new Set();
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const fmt = (v, d, unit='') => v === null || v === undefined ? '—' : `${Number(v).toFixed(d)}${unit}`;
+const signed = (v, d) => `${v > 0 ? '+' : ''}${Number(v).toFixed(d)}`;
+
 async function send(data) {
   try {
     const response = await fetch('/command', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:AbortSignal.timeout(1000),keepalive:true});
-    if (!response.ok) throw Error(response.status === 503 ? 'Robot connection lost' : 'Invalid control value');
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw Error(response.status === 503 ? 'Robot connection lost' : body.error || 'Invalid control value');
+    }
+    return true;
   } catch (error) {
-    $('status').textContent = error.message;
-    if (data.name === 'drive') clearDrive(false);
+    $('nav-status').textContent = error.message;
+    return false;
   }
 }
-function sendDrive() {
-  const direction = Number(driveKeys.has('KeyW')) - Number(driveKeys.has('KeyS'));
-  const turn = Number(driveKeys.has('KeyA')) - Number(driveKeys.has('KeyD'));
-  send({name:'drive',direction,turn,sequence:++driveSequence});
-  $('drive-forward').classList.toggle('held', driveKeys.has('KeyW'));
-  $('drive-backward').classList.toggle('held', driveKeys.has('KeyS'));
-  $('turn-left').classList.toggle('held', driveKeys.has('KeyA'));
-  $('turn-right').classList.toggle('held', driveKeys.has('KeyD'));
-}
-function clearDrive(notify=true) {
-  const held = driveKeys.size > 0;
-  driveKeys.clear();
-  for (const id of ['drive-forward','drive-backward','turn-left','turn-right']) $(id).classList.remove('held');
-  if (held && notify) sendDrive();
-}
+function stopNav() { if (navigating) send({name:'stop'}); }
+function sendWaypoints() { wpEditedAt = Date.now(); send({name:'waypoints', points:waypoints}); renderList(); }
+
 document.addEventListener('keydown', event => {
-  if (event.code === 'Escape') { event.preventDefault(); clearDrive(); send({name:'disable'}); return; }
-  if (!['KeyW','KeyS','KeyA','KeyD'].includes(event.code) || !online || !driveEnabled || event.ctrlKey || event.metaKey || event.altKey) return;
-  if (event.target.matches('input,textarea,[contenteditable="true"]')) return;
-  event.preventDefault();
-  if (!driveKeys.has(event.code)) { driveKeys.add(event.code); sendDrive(); }
+  if (event.code === 'Escape') { event.preventDefault(); stopNav(); send({name:'disable'}); return; }
+  if (event.code === 'Space' && !event.target.matches('input,textarea,[contenteditable="true"]')) { event.preventDefault(); stopNav(); }
 });
-document.addEventListener('keyup', event => {
-  if (driveKeys.delete(event.code)) { event.preventDefault(); sendDrive(); }
+document.addEventListener('keyup', event => {   // Space must never also press the focused button (e.g. Go)
+  if (event.code === 'Space' && !event.target.matches('input,textarea,[contenteditable="true"]')) event.preventDefault();
 });
-window.addEventListener('blur', () => clearDrive());
-window.addEventListener('pagehide', () => clearDrive());
-document.addEventListener('visibilitychange', () => { if (document.hidden) clearDrive(); });
-document.addEventListener('focusin', event => { if (event.target.matches('input,textarea')) clearDrive(); });
-for (const [id,key] of [['drive-forward','KeyW'],['drive-backward','KeyS'],['turn-left','KeyA'],['turn-right','KeyD']]) {
-  $(id).addEventListener('pointerdown', event => {
-    if (!online || !driveEnabled || event.button !== 0) return;
-    event.preventDefault();
-    $('drive-pad').focus();
-    $(id).setPointerCapture(event.pointerId);
-    driveKeys.add(key); sendDrive();
-  });
-  for (const event of ['pointerup','pointercancel','lostpointercapture']) {
-    $(id).addEventListener(event, () => { if (driveKeys.delete(key)) sendDrive(); });
-  }
-}
-setInterval(() => { if (driveKeys.size && online && driveEnabled && !document.hidden) sendDrive(); }, 100);
-for (const [name,label,min,max,step] of fields) {
+window.addEventListener('pagehide', stopNav);
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopNav(); });
+
+$('enable').onclick = () => send({name:'enable'});
+$('disable').onclick = () => { stopNav(); send({name:'disable'}); };
+$('go').onclick = () => send({name:'go'});
+$('stop').onclick = () => send({name:'stop'});
+$('undo').onclick = () => { waypoints.pop(); sendWaypoints(); };
+$('clear').onclick = () => { waypoints = []; sendWaypoints(); };
+$('origin').onclick = () => { send({name:'origin'}); trail = []; trailHave = 0; autoFit = true; };
+$('trim-down').onclick = () => send({name:'trim_step',value:-0.1});
+$('trim-up').onclick = () => send({name:'trim_step',value:0.1});
+const setTrim = () => {
+  const v = Number($('trim-input').value);
+  if ($('trim-input').value.trim() === '' || !Number.isFinite(v) || v < -15 || v > 15) { $('trim-input').focus(); return; }
+  send({name:'trim_set',value:Math.round(v * 10000) / 10000});
+  $('trim-input').blur();
+};
+$('trim-set').onclick = setTrim;
+$('trim-input').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); setTrim(); } });
+$('fit').onclick = () => { autoFit = true; draw(); };
+
+for (const [name,label,min,max,step] of params) {
   const block = document.createElement('div');
   block.innerHTML = `<div class="field"><label for="${name}">${label}</label><input id="${name}" type="number" min="${min}" max="${max}" step="${step}"></div><input id="${name}-range" aria-label="${label}" type="range" min="${min}" max="${max}" step="${step}">`;
-  $('drive-limit').append(block);
+  $('params').append(block);
   let timer;
   const update = (source, target) => {
     if (!source.checkValidity() || source.value === '') return;
@@ -195,15 +213,194 @@ for (const [name,label,min,max,step] of fields) {
     pending.add(name);
     clearTimeout(timer);
     timer = setTimeout(async () => {
-      await send({name,value:Number(source.value)});
+      await send({name:'param',key:name,value:Number(source.value)});
       setTimeout(() => pending.delete(name), 400);
     }, 80);
   };
   $(name).addEventListener('input', () => update($(name), $(name+'-range')));
   $(name+'-range').addEventListener('input', () => update($(name+'-range'), $(name)));
 }
-$('enable').onclick = () => send({name:'enable'});
-$('disable').onclick = () => { clearDrive(); send({name:'disable'}); };
+
+// ---- map: world x forward (screen up), y left (screen left) -----------------------------------------------------
+const map = $('map');
+let view = {cx:0, cy:0, s:120};   // world point at the canvas centre, pixels per metre
+let autoFit = true;
+let trail = [], trailEpoch = 0, trailHave = 0;
+const toScreen = (x, y) => [map.clientWidth / 2 - (y - view.cy) * view.s, map.clientHeight / 2 - (x - view.cx) * view.s];
+const toWorld = (sx, sy) => [view.cx - (sy - map.clientHeight / 2) / view.s, view.cy - (sx - map.clientWidth / 2) / view.s];
+const canEdit = () => online && !navigating;
+
+function fitView() {
+  const pts = [...waypoints, ...trail.slice(-400)];
+  if (state && state.pose) pts.push([state.pose.x, state.pose.y]);
+  if (state && state.nav && state.nav.path) pts.push(...state.nav.path);
+  if (!pts.length) pts.push([0, 0]);
+  let x0 = Math.min(...pts.map(p => p[0])), x1 = Math.max(...pts.map(p => p[0]));
+  let y0 = Math.min(...pts.map(p => p[1])), y1 = Math.max(...pts.map(p => p[1]));
+  const spanX = Math.max(x1 - x0 + 1.0, 2.0), spanY = Math.max(y1 - y0 + 1.0, 2.0);
+  view.cx = (x0 + x1) / 2; view.cy = (y0 + y1) / 2;
+  view.s = Math.max(20, Math.min(400, Math.min(map.clientHeight / spanX, map.clientWidth / spanY)));
+}
+
+let press = null;
+map.addEventListener('pointerdown', event => {
+  if (event.button !== 0) return;
+  press = {x:event.clientX, y:event.clientY, cx:view.cx, cy:view.cy, panned:false};
+  map.setPointerCapture(event.pointerId);
+});
+map.addEventListener('pointermove', event => {
+  if (!press) return;
+  const dx = event.clientX - press.x, dy = event.clientY - press.y;
+  if (!press.panned && Math.hypot(dx, dy) > 4) { press.panned = true; map.classList.add('panning'); autoFit = false; }
+  if (press.panned) { view.cy = press.cy + dx / view.s; view.cx = press.cx + dy / view.s; draw(); }
+});
+map.addEventListener('pointerup', event => {
+  if (!press) return;
+  const clicked = !press.panned;
+  press = null; map.classList.remove('panning');
+  if (!clicked || !canEdit()) return;
+  const r = map.getBoundingClientRect();
+  const [x, y] = toWorld(event.clientX - r.left, event.clientY - r.top);
+  waypoints.push([Math.round(x * 100) / 100, Math.round(y * 100) / 100]);
+  autoFit = false;   // hold the view while placing points, so the next click lands where it is aimed
+  sendWaypoints(); draw();
+});
+map.addEventListener('pointercancel', () => { press = null; map.classList.remove('panning'); });
+map.addEventListener('contextmenu', event => {
+  event.preventDefault();
+  if (!canEdit() || !waypoints.length) return;
+  const r = map.getBoundingClientRect(), mx = event.clientX - r.left, my = event.clientY - r.top;
+  let best = -1, bestD = 14;
+  waypoints.forEach(([x, y], i) => { const [sx, sy] = toScreen(x, y); const d = Math.hypot(sx - mx, sy - my); if (d < bestD) { bestD = d; best = i; } });
+  if (best >= 0) { waypoints.splice(best, 1); sendWaypoints(); draw(); }
+});
+map.addEventListener('wheel', event => {
+  event.preventDefault();
+  const r = map.getBoundingClientRect(), mx = event.clientX - r.left, my = event.clientY - r.top;
+  const [wx, wy] = toWorld(mx, my);
+  view.s = Math.max(20, Math.min(800, view.s * Math.exp(-event.deltaY * 0.0015)));
+  view.cy = wy + (mx - map.clientWidth / 2) / view.s;
+  view.cx = wx + (my - map.clientHeight / 2) / view.s;
+  autoFit = false; draw();
+}, {passive:false});
+
+function drawMap() {
+  const ratio = window.devicePixelRatio || 1, w = map.clientWidth, h = map.clientHeight;
+  if (map.width !== Math.round(w * ratio) || map.height !== Math.round(h * ratio)) { map.width = Math.round(w * ratio); map.height = Math.round(h * ratio); }
+  const g = map.getContext('2d');
+  g.setTransform(ratio, 0, 0, ratio, 0, 0);
+  g.clearRect(0, 0, w, h);
+  if (autoFit) fitView();
+  else if (state && state.pose) {   // a held view still keeps the robot on screen
+    const [rx, ry] = toScreen(state.pose.x, state.pose.y);
+    if (rx < 20 || rx > w - 20 || ry < 20 || ry > h - 20) { view.cx = state.pose.x; view.cy = state.pose.y; }
+  }
+  // grid
+  const step = view.s * 0.5 >= 14 ? 0.5 : view.s >= 14 ? 1 : 5;
+  $('grid-chip').textContent = `grid ${step} m`;
+  const [xTop] = toWorld(0, 0), [xBottom] = toWorld(0, h), [, yLeft] = toWorld(0, 0), [, yRight] = toWorld(w, 0);
+  g.font = '10px ' + css('--mono'); g.lineWidth = 1;
+  for (let x = Math.ceil(xBottom / step) * step; x <= xTop; x += step) {
+    const [, sy] = toScreen(x, 0), major = Math.abs(x / 1 - Math.round(x)) < 1e-6;
+    g.strokeStyle = Math.abs(x) < 1e-6 ? 'rgba(255,255,255,.22)' : major ? 'rgba(255,255,255,.09)' : 'rgba(255,255,255,.04)';
+    g.beginPath(); g.moveTo(0, sy); g.lineTo(w, sy); g.stroke();
+    if (major) { g.fillStyle = css('--dim'); g.fillText(`${Math.round(x)} m`, 6, sy - 3); }
+  }
+  for (let y = Math.ceil(yRight / step) * step; y <= yLeft; y += step) {
+    const [sx] = toScreen(0, y), major = Math.abs(y - Math.round(y)) < 1e-6;
+    g.strokeStyle = Math.abs(y) < 1e-6 ? 'rgba(255,255,255,.22)' : major ? 'rgba(255,255,255,.09)' : 'rgba(255,255,255,.04)';
+    g.beginPath(); g.moveTo(sx, 0); g.lineTo(sx, h); g.stroke();
+    if (major && Math.abs(y) > 1e-6) { g.fillStyle = css('--dim'); g.fillText(`${Math.round(y)} m`, sx + 3, h - 6); }
+  }
+  const line = (pts, color, width, dash=[]) => {
+    if (pts.length < 2) return;
+    g.strokeStyle = color; g.lineWidth = width; g.setLineDash(dash); g.beginPath();
+    pts.forEach(([x, y], i) => { const [sx, sy] = toScreen(x, y); if (i) g.lineTo(sx, sy); else g.moveTo(sx, sy); });
+    g.stroke(); g.setLineDash([]);
+  };
+  // trail, planned path
+  line(trail, css('--blue-hi'), 1.5);
+  const pose = state && state.pose;
+  if (navigating && state.nav.path) line(state.nav.path, 'rgba(171,179,191,.55)', 1.2, [6, 5]);
+  else if (pose && waypoints.length) line([[pose.x, pose.y], ...waypoints], 'rgba(115,128,145,.6)', 1.2, [4, 6]);
+  // waypoints
+  const passed = navigating && state.nav.passed !== undefined ? state.nav.passed : -1;
+  const arrive = state && state.params ? state.params.arrive_m : 0.15;
+  waypoints.forEach(([x, y], i) => {
+    const [sx, sy] = toScreen(x, y), done = i < passed;
+    if (i === waypoints.length - 1) {
+      g.strokeStyle = 'rgba(236,154,60,.45)'; g.setLineDash([3, 3]); g.beginPath(); g.arc(sx, sy, Math.max(arrive * view.s, 3), 0, 2 * Math.PI); g.stroke(); g.setLineDash([]);
+    }
+    g.fillStyle = done ? 'rgba(236,154,60,.25)' : css('--orange'); g.beginPath(); g.arc(sx, sy, 8, 0, 2 * Math.PI); g.fill();
+    g.fillStyle = done ? css('--muted') : '#111418'; g.font = '600 10px ' + css('--sans'); g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(String(i + 1), sx, sy + 0.5); g.textAlign = 'left'; g.textBaseline = 'alphabetic';
+  });
+  // lookahead
+  if (navigating && pose && state.nav.lookahead) {
+    const [rx, ry] = toScreen(pose.x, pose.y), [lx, ly] = toScreen(...state.nav.lookahead);
+    g.strokeStyle = 'rgba(50,164,103,.7)'; g.lineWidth = 1; g.beginPath(); g.moveTo(rx, ry); g.lineTo(lx, ly); g.stroke();
+    g.fillStyle = css('--green'); g.beginPath(); g.arc(lx, ly, 4, 0, 2 * Math.PI); g.fill();
+  }
+  // robot: 0.2 m body, nose toward its heading
+  if (pose) {
+    const [sx, sy] = toScreen(pose.x, pose.y), th = pose.heading * Math.PI / 180, r = Math.max(0.12 * view.s, 7);
+    const ux = -Math.sin(th), uy = -Math.cos(th);   // heading in screen coordinates
+    g.fillStyle = pose.live ? css('--red') : css('--surface-3'); g.strokeStyle = pose.live ? css('--red-hi') : css('--dim'); g.lineWidth = 1.5;
+    g.beginPath(); g.moveTo(sx + ux * r * 1.5, sy + uy * r * 1.5); g.lineTo(sx - ux * r + uy * r * 0.9, sy - uy * r - ux * r * 0.9);
+    g.lineTo(sx - ux * r * 0.5, sy - uy * r * 0.5); g.lineTo(sx - ux * r - uy * r * 0.9, sy - uy * r + ux * r * 0.9); g.closePath(); g.fill(); g.stroke();
+  }
+}
+
+const SPAN_MS = 20000;
+const samples = [];   // {t, rpm, target, pitch}
+function drawTrace() {
+  const canvas = $('trace'), ratio = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) { canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio); }
+  const g = canvas.getContext('2d');
+  g.setTransform(ratio, 0, 0, ratio, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const now = Date.now(), x = t => w - (now - t) / SPAN_MS * w;
+  const bands = [
+    {top:30, bottom:h * 0.6, limit:Math.max(60, ...samples.map(s => Math.max(Math.abs(s.rpm ?? 0), Math.abs(s.target)))) * 1.15, unit:' rpm',
+     lines:[['target', css('--muted'), 1], ['rpm', css('--blue-hi'), 1.5]]},
+    {top:h * 0.6 + 10, bottom:h - 8, limit:Math.max(5, ...samples.map(s => Math.abs(s.pitch ?? 0))) * 1.15, unit:'°',
+     lines:[['pitch', css('--red-hi'), 1.5]]}];
+  g.font = '10px ' + css('--mono');
+  for (const band of bands) {
+    const mid = (band.top + band.bottom) / 2, half = (band.bottom - band.top) / 2;
+    const y = v => mid - v / band.limit * half;
+    g.strokeStyle = 'rgba(255,255,255,.07)'; g.lineWidth = 1;
+    for (const v of [band.limit / 1.15, 0, -band.limit / 1.15]) { g.beginPath(); g.moveTo(0, y(v)); g.lineTo(w, y(v)); g.stroke(); }
+    g.fillStyle = css('--dim');
+    g.fillText(`+${(band.limit / 1.15).toFixed(0)}${band.unit}`, 8, y(band.limit / 1.15) - 4);
+    g.fillText('0', 8, y(0) - 4);
+    for (const [key, color, width] of band.lines) {
+      g.strokeStyle = color; g.lineWidth = width; g.beginPath();
+      let pen = false;
+      for (const s of samples) {
+        if (s[key] === null || s[key] === undefined) { pen = false; continue; }
+        if (pen) g.lineTo(x(s.t), y(s[key])); else g.moveTo(x(s.t), y(s[key]));
+        pen = true;
+      }
+      g.stroke();
+    }
+  }
+}
+function draw() { drawMap(); drawTrace(); }
+
+function renderList() {
+  const passed = navigating && state && state.nav.passed !== undefined ? state.nav.passed : -1;
+  $('wp-list').innerHTML = waypoints.map(([x, y], i) =>
+    `<li class="${i < passed ? 'passed' : i === passed ? 'next' : ''}"><span>${i + 1}. x ${signed(x, 2)}  y ${signed(y, 2)} m</span><button data-i="${i}" aria-label="Remove waypoint ${i + 1}" ${canEdit() ? '' : 'disabled'}>×</button></li>`).join('');
+}
+$('wp-list').addEventListener('click', event => {
+  const i = event.target.dataset && event.target.dataset.i;
+  if (i === undefined || !canEdit()) return;
+  waypoints.splice(Number(i), 1); sendWaypoints(); draw();
+});
+
+// ---- splitter (unchanged from the drive page) -------------------------------------------------------------------
 const app = document.querySelector('.app');
 const sideWidth = () => $('side').getBoundingClientRect().width;
 function setSide(px) {
@@ -228,73 +425,62 @@ $('splitter').addEventListener('keydown', event => {
   if (event.key === 'ArrowLeft') { event.preventDefault(); setSide(sideWidth() + step); }
   if (event.key === 'ArrowRight') { event.preventDefault(); setSide(sideWidth() - step); }
 });
-const fmt = (v, d, unit='') => v === null || v === undefined ? '—' : `${Number(v).toFixed(d)}${unit}`;
-const SPAN_MS = 20000;
-const samples = [];   // {t, rpm, target, pitch}
-function drawTrace() {
-  const canvas = $('trace'), ratio = window.devicePixelRatio || 1;
-  const w = canvas.clientWidth, h = canvas.clientHeight;
-  if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) { canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio); }
-  const g = canvas.getContext('2d');
-  g.setTransform(ratio, 0, 0, ratio, 0, 0);
-  g.clearRect(0, 0, w, h);
-  const now = Date.now(), x = t => w - (now - t) / SPAN_MS * w;
-  const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  const bands = [
-    {top:36, bottom:h * 0.58, limit:Math.max(60, ...samples.map(s => Math.max(Math.abs(s.rpm ?? 0), Math.abs(s.target)))) * 1.15, unit:' rpm',
-     lines:[['target', css('--muted'), 1], ['rpm', css('--blue-hi'), 1.5]]},
-    {top:h * 0.58 + 14, bottom:h - 10, limit:Math.max(5, ...samples.map(s => Math.abs(s.pitch ?? 0))) * 1.15, unit:'°',
-     lines:[['pitch', css('--red-hi'), 1.5]]}];
-  g.font = '10px ' + css('--mono');
-  for (const band of bands) {
-    const mid = (band.top + band.bottom) / 2, half = (band.bottom - band.top) / 2;
-    const y = v => mid - v / band.limit * half;
-    g.strokeStyle = 'rgba(255,255,255,.07)'; g.lineWidth = 1;
-    for (const v of [band.limit / 1.15, 0, -band.limit / 1.15]) { g.beginPath(); g.moveTo(0, y(v)); g.lineTo(w, y(v)); g.stroke(); }
-    g.fillStyle = css('--dim');
-    g.fillText(`+${(band.limit / 1.15).toFixed(0)}${band.unit}`, 8, y(band.limit / 1.15) - 4);
-    g.fillText('0', 8, y(0) - 4);
-    for (const [key, color, width] of band.lines) {
-      g.strokeStyle = color; g.lineWidth = width; g.beginPath();
-      let pen = false;
-      for (const s of samples) {
-        if (s[key] === null || s[key] === undefined) { pen = false; continue; }
-        if (pen) g.lineTo(x(s.t), y(s[key])); else g.moveTo(x(s.t), y(s[key]));
-        pen = true;
-      }
-      g.stroke();
-    }
-  }
-}
+
+// ---- polling -----------------------------------------------------------------------------------------------------
 let logSeq = 0;
+function navText(s) {
+  const n = s.nav, count = waypoints.length;
+  if (n.state === 'driving') return `Following · waypoint ${Math.min((n.passed ?? 0) + 1, count)} of ${count} · ${fmt(n.remaining,2,' m')} to go`;
+  if (n.state === 'turning') return `Turning toward the path · ${fmt(n.alpha,0,'°')} off the nose`;
+  if (n.state === 'settling') return `Stopping · rolling to a halt ${fmt(n.dist_goal,2,' m')} from the last point`;
+  if (n.state === 'correcting') return `Correction ${n.corrections} · ${fmt(n.dist_goal,2,' m')} off the last point`;
+  if (n.state === 'arrived') return `Arrived · ${n.reason}`;
+  if (n.state === 'stopped') return `Stopped · ${n.reason}`;
+  if (!s.enabled) return 'Balance disabled · Enable to drive';
+  if (!s.pose.live) return 'Waiting for telemetry';
+  return count ? `Ready · ${count} waypoint${count > 1 ? 's' : ''}` : 'Click the map to add waypoints';
+}
 async function refresh() {
-  let state = null;
   try {
-    const response = await fetch('/state', {signal:AbortSignal.timeout(1500)});
+    const response = await fetch(`/state?epoch=${trailEpoch}&have=${trailHave}`, {signal:AbortSignal.timeout(1500)});
     if (!response.ok) throw Error();
     state = await response.json();
-  } catch {}
+  } catch { state = null; }
   online = Boolean(state && state.connected);
   if (online) {
-    driveEnabled = state.enabled;
+    enabled = state.enabled;
+    navigating = ['driving','turning','settling','correcting'].includes(state.nav.state);
+    if (state.trail.epoch !== trailEpoch || state.trail.start === 0) { trail = []; trailEpoch = state.trail.epoch; }
+    trail.push(...state.trail.points); trailHave = state.trail.start + state.trail.points.length;
+    if (Date.now() - wpEditedAt > 600 || navigating) waypoints = state.waypoints.map(p => [p[0], p[1]]);
     $('status').textContent = 'Live'; $('dot').classList.add('on');
-    $('link').textContent = state.link;
-    $('mode-tag').textContent = 'RL';
+    $('link').textContent = state.sim ? `MuJoCo sim · ${state.link}` : state.link;
+    $('mode-tag').textContent = state.sim ? 'SIM' : 'RL';
+    $('mode-tag').style.color = state.sim ? 'var(--orange)' : '';
     $('ctrl-chip').textContent = state.status;
-    $('ctrl-chip').classList.toggle('warn', !state.enabled);
+    $('ctrl-chip').classList.toggle('warn', !state.enabled || !state.pose.live);
+    $('ctrl-chip').classList.toggle('go', navigating);
+    const p = state.pose;
+    $('pose-chip').textContent = `x ${signed(p.x,2)} y ${signed(p.y,2)} m · ${signed(p.heading,0)}°`;
     samples.push({t:Date.now(), rpm:state.wheel_rpm, target:state.target, pitch:state.pitch});
     while (samples.length && Date.now() - samples[0].t > SPAN_MS) samples.shift();
     const rows = [['Balance', state.enabled ? 'enabled' : 'disabled'], ['Pitch', fmt(state.pitch,2,'°')], ['Wheel speed', fmt(state.wheel_rpm,0,' rpm')],
                   ['Speed', fmt(state.speed,2,' m/s')], ['Battery', fmt(state.battery,2,' V')], ['Command', fmt(state.command,0)],
-                  ['Policy time', state.policy_us === null ? '—' : fmt(state.policy_us/1000,2,' ms')]];
+                  ['Policy time', state.policy_us === null ? '—' : fmt(state.policy_us/1000,2,' ms')],
+                  ['Target', `${fmt(state.target,0,' rpm')}`], ['Steer', signed(state.steer,0)], ['Yaw rate', `${signed(state.yaw_rate,0)}°/s`],
+                  ['Policy owes', fmt(state.owed_m * 100, 0, ' cm')], ['Telemetry gaps', String(p.gaps)]];
     $('robot-info').innerHTML = rows.map(([k,v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('');
-    for (const [name] of fields) {
+    for (const [name] of params) {
       if (pending.has(name) || [$(name),$(name+'-range')].includes(document.activeElement)) continue;
-      $(name).value = Number(state[name].toFixed(2));
-      $(name+'-range').value = state[name];
+      $(name).value = Number(state.params[name].toFixed(2));
+      $(name+'-range').value = state.params[name];
     }
-    $('drive-status').textContent = state.steer ? `${state.status} · steer ${state.steer > 0 ? '+' : ''}${state.steer.toFixed(0)}` : state.status;
-    $('drive-speed').textContent = `Target ${state.target > 0 ? '+' : ''}${state.target.toFixed(0)} rpm (${state.target_speed.toFixed(2)} m/s) · estimated ${fmt(state.speed,2,' m/s')}`;
+    $('trim-value').textContent = state.trim === null ? 'reading…' : `${state.trim > 0 ? '+' : ''}${state.trim.toFixed(4)}°`;
+    if (state.trim !== null && document.activeElement !== $('trim-input')) $('trim-input').value = state.trim.toFixed(4);
+    $('nav-status').textContent = navText(state);
+    $('nav-detail').textContent = navigating && state.nav.w_des !== undefined
+      ? `target ${state.target.toFixed(0)} rpm · steer ${signed(state.steer,0)} · yaw rate want ${signed(state.nav.w_des,0)}°/s, measured ${signed(state.nav.w_meas,0)}°/s`
+      : `estimated ${fmt(state.speed,2,' m/s')}`;
     const last = state.log.length ? state.log[state.log.length - 1][0] : 0;
     if (last !== logSeq) {
       logSeq = last;
@@ -302,20 +488,25 @@ async function refresh() {
       $('log').scrollTop = $('log').scrollHeight;
     }
   } else {
-    driveEnabled = false;
-    clearDrive();
+    enabled = navigating = false;
     $('status').textContent = state ? 'Robot disconnected' : 'Drive tool not running (make drive)'; $('dot').classList.remove('on');
-    $('ctrl-chip').textContent = '—';
-    $('drive-status').textContent = 'Disconnected';
+    $('ctrl-chip').textContent = '—'; $('pose-chip').textContent = '—';
+    $('nav-status').textContent = 'Disconnected'; $('nav-detail').textContent = '';
   }
-  drawTrace();
   document.querySelectorAll('button,input').forEach(el => el.disabled = !online);
-  $('enable').disabled = !online || driveEnabled;
+  $('fit').disabled = false;
+  $('enable').disabled = !online || enabled;
   $('disable').disabled = !online;
-  $('drive-forward').disabled = $('drive-backward').disabled = !online || !driveEnabled;
-  $('turn-left').disabled = $('turn-right').disabled = !online || !driveEnabled;
+  $('go').disabled = !online || !enabled || navigating || !waypoints.length || !state.pose.live;
+  $('stop').disabled = !online || !navigating;
+  $('undo').disabled = $('clear').disabled = !canEdit() || !waypoints.length;
+  $('origin').disabled = !canEdit();
+  $('trim-down').disabled = $('trim-up').disabled = $('trim-set').disabled = $('trim-input').disabled = !online || !state || state.trim === null;
+  renderList();   // after the blanket enable above: its remove buttons follow canEdit()
+  draw();
   setTimeout(refresh, online ? 100 : 500);
 }
+window.addEventListener('resize', draw);
 refresh();
 </script>
 </html>

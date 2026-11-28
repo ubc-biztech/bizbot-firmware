@@ -112,6 +112,16 @@ def main():
     C = dict(history=H, obs=OBS, hidden=HID, dt=env["policy_dt"], max_cmd=env["max_cmd"],
              rate_limit=env["action_rate_limit"], leak_s=env["integral_leak_s"],
              integral_limit=env["integral_limit"], g=9.81, norm_clip=10.0)
+    REF = bool(env.get("ref_reset"))   # trained with sim/bizbot_mj/env.py ref_reset: the C runtime restarts the integral the same way
+    REF_FIELD = "\n    int settle;                            // ticks the integral keeps restarting after a stop (ref_reset)" if REF else ""
+    REF_CODE = (f"""
+        if (target_rpm != s->target) {{          // new target: restart the position reference here
+            s->integral = 0.0f;
+            s->settle = target_rpm == 0.0f ? {int(round(env["ref_settle_s"] / env["policy_dt"]))} : 0;
+        }} else if (s->settle > 0) {{           // stopping: follow the robot until the wheel reads slow
+            s->integral = 0.0f;
+            s->settle = fabsf(wheel_rpm) < {env["ref_settle_rpm"]}f ? 0 : s->settle - 1;
+        }}""" if REF else "")
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(args.policy, out / "policy.pt")
@@ -139,7 +149,7 @@ typedef struct {{
     float u;                               // last command sent, normalised [-1, 1]
     float integral;                        // leaky wheel rotation relative to the target, revolutions
     float target;                          // target wheel rpm given on the previous tick
-    int fresh;                             // 1 until the first tick after a reset
+    int fresh;                             // 1 until the first tick after a reset{REF_FIELD}
 }} BizbotPolicyState;
 
 #ifdef __cplusplus
@@ -244,7 +254,7 @@ int16_t bizbot_policy_tick(BizbotPolicyState* s, float pitch_deg, float accel_fw
         const float decay = {np.exp(-C['dt'] / C['leak_s']):.9g}f;
         float integ = s->integral * decay - (wheel_rpm - s->target) / 60.0f * {C['dt']}f;
         s->integral = integ > {C['integral_limit']}f ? {C['integral_limit']}f
-                    : (integ < -{C['integral_limit']}f ? -{C['integral_limit']}f : integ);
+                    : (integ < -{C['integral_limit']}f ? -{C['integral_limit']}f : integ);{REF_CODE}
         memmove(s->hist[0], s->hist[1], sizeof(s->hist) - sizeof(s->hist[0]));
         memcpy(s->hist[BIZBOT_POLICY_HISTORY - 1], frame, sizeof(frame));
         s->hist[BIZBOT_POLICY_HISTORY - 1][3] = s->u;

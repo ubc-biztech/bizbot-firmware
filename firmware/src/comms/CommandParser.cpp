@@ -2,7 +2,10 @@
 #include "../config.h"
 #include "../hal/ServoControl.h"
 #include "../hal/OffsetStorage.h"
+#include "../control/Navigator.h"
 #include <math.h>
+
+extern nav::Navigator* navigator;   // main.cpp
 
 namespace {
 constexpr float MIN_COMMAND_VALUE = -1.0f;
@@ -70,6 +73,7 @@ void CommandParser::handleCommand(
     }
 
     if (strcmp(command, "DISABLE") == 0) {
+        if (navigator) navigator->balanceOff();
         state.enabled = false;
         state.velIntegral = 0.0f;
         state.targetPitchDeg = 0.0f;
@@ -82,12 +86,20 @@ void CommandParser::handleCommand(
     }
 
     if (strcmp(command, "STOP") == 0) {
+        if (navigator) navigator->stop("STOP command");
         state.targetLinear = 0.0f;
         state.targetAngular = 0.0f;
         state.targetRpm = 0.0f;
         state.turnCommand = 0.0f;
         state.lastCommandMs = millis();
         output.println("OK STOP");
+        return;
+    }
+
+    if (strcmp(command, "RL_ZERO") == 0) {
+        state.rlZeroRequest = true;
+        state.lastCommandMs = millis();
+        output.println("OK RL_ZERO");
         return;
     }
 
@@ -107,10 +119,16 @@ void CommandParser::handleCommand(
             output.println("ERR OUT_OF_RANGE");
             return;
         }
+        if (navigator) navigator->stop("DRIVE command");
         state.targetRpm = rpm;
         state.turnCommand = turn;
         state.lastCommandMs = millis();
         output.println("OK DRIVE");
+        return;
+    }
+
+    if (strncmp(command, "NAV_", 4) == 0 && navigator) {
+        handleNavCommand(command, output, state);
         return;
     }
 
@@ -528,6 +546,7 @@ void CommandParser::printState(
     output.print(" vsign="); output.print(state.velSign, 0);
     output.print(" fused_velocity="); output.print(state.fusedVelocity, 2);
     output.print(" wheel_mm="); output.print(state.wheelDiameterMm, 1);
+    output.print(" nav=1");
     output.print(" fusion_tau="); output.print(state.velocityFusionTau, 2);
     output.print(" velocity="); output.print(state.wheelVelocity, 1);
     output.print(" target_pitch="); output.print(state.targetPitchDeg, 3);
@@ -536,6 +555,68 @@ void CommandParser::printState(
     output.print(" wheel_age_ms=");
     if (state.lastMotorFeedbackMs == 0) output.print(-1);
     else output.print(age);
+    output.print(" rl_zero=1");   // takes RL_ZERO (the drive page turns its stop logic on from this)
     output.print(" wheel_fresh=");
     output.println(state.lastMotorFeedbackMs != 0 && age <= WHEEL_FEEDBACK_STALE_MS ? 1 : 0);
+}
+
+// Waypoint navigation on the robot (control/Navigator.h). NAV_KEEP only keeps the link alive (no reply).
+void CommandParser::handleNavCommand(const char* command, Print& output, RobotState& state) {
+    state.lastCommandMs = millis();
+    nav::Navigator& nv = *navigator;
+    char extra = '\0';
+    if (strcmp(command, "NAV_KEEP") == 0) return;
+    if (strcmp(command, "NAV_CLEAR") == 0) {
+        output.println(nv.clear() ? "OK NAV_CLEAR" : "ERR NAV_ACTIVE");
+        return;
+    }
+    if (strncmp(command, "NAV_POINT ", 10) == 0) {
+        float x = 0.0f, y = 0.0f;
+        if (sscanf(command, "NAV_POINT %f %f %c", &x, &y, &extra) != 2) {
+            output.println("ERR INVALID_ARGUMENTS");
+        } else if (!nv.add(x, y)) {
+            output.println(nv.active() ? "ERR NAV_ACTIVE" : "ERR OUT_OF_RANGE");
+        } else {
+            output.print("OK NAV_POINT ");
+            output.println(nv.pointCount());
+        }
+        return;
+    }
+    if (strcmp(command, "NAV_GO") == 0) {
+        const char* error = "";
+        if (!state.enabled) {
+            output.println("ERR DISABLED");
+        } else if (!nv.go(&error)) {
+            output.print("ERR ");
+            output.println(error);
+        } else {
+            output.println("OK NAV_GO");
+        }
+        return;
+    }
+    if (strcmp(command, "NAV_STOP") == 0) {
+        nv.stop("stopped from the page");
+        output.println("OK NAV_STOP");
+        return;
+    }
+    if (strcmp(command, "NAV_ORIGIN") == 0) {
+        output.println(nv.resetPose() ? "OK NAV_ORIGIN" : "ERR NAV_ACTIVE");
+        return;
+    }
+    if (strncmp(command, "NAV_SET ", 8) == 0) {
+        char name[24];
+        float value = 0.0f;
+        if (sscanf(command, "NAV_SET %23s %f %c", name, &value, &extra) != 2) {
+            output.println("ERR INVALID_ARGUMENTS");
+        } else if (!nv.setParam(name, value)) {
+            output.println("ERR OUT_OF_RANGE");
+        } else {
+            output.print("OK NAV_SET ");
+            output.print(name);
+            output.print(' ');
+            output.println(value, 4);
+        }
+        return;
+    }
+    output.println("ERR UNKNOWN_COMMAND");
 }
