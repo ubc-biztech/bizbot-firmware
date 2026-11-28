@@ -12,6 +12,11 @@ keyboard_controls.py; keepalives are printed once per change, the robot's naviga
 and each Go as `# NAV go: ...` with the waypoints and settings. Ctrl-C sends DISABLE. The page opens by itself unless a
 tab from an earlier run is still open (it reconnects).
 
+Modes (M toggles): waypoints (above) or WASD: W/S drive at the cruise speed, A/D steer (flipped while reversing), held
+keys only count while the page keeps repeating them. The target ramps up at ramp_rpm_s; on release it ramps down
+(2x faster to min_rpm, then 10 rpm/s as the robot's navigator stops) with the policy's integral zeroed (RL_ZERO) when
+the final ramp starts and when it reaches 0, so it holds where it stopped.
+
 Pose: the robot's (NV lines, 10 per second): x forward and y left of where it stood at connect (or "Set origin"),
 heading counter-clockwise in degrees. The robot stops navigating if the page stops polling for 1 s (NAV_STOP from
 here), on Stop, Space, DISABLE, or a dropped connection.
@@ -34,6 +39,11 @@ import serial
 from keyboard_controls import DEFAULT_WIFI_HOST, DEFAULT_WIFI_PORT, open_transport
 
 SEND_INTERVAL_S = 0.2      # keepalive (STOP idle, NAV_KEEP navigating), as keyboard_controls.py
+DRIVE_TICK_S = 0.05        # WASD: DRIVE resent this often while the target ramps or a key is held
+INPUT_EXPIRY_S = 0.35      # WASD: held keys count only while the page keeps repeating them (it does every 0.1 s)
+WASD_STEER = 40.0          # A/D steer (the old drive page's)
+STOP_RAMP_RPM_S = 10.0     # final stop ramp, as the robot's navigator (Navigator.cpp STOP_RAMP_RPM_S)
+SPEED_DOWN_FACTOR = 2.0    # above min_rpm the target falls this many times faster than it rises (Navigator.cpp)
 TELEMETRY_STALE_S = 0.5    # no NV line for this long: the pose shown is stale
 PAGE_STALE_S = 1.0         # the page stopped polling (closed, hidden, frozen) while navigating: stop
 GO_CONFIRM_S = 3.0         # the robot has not reported navigating this long after Go: give up waiting
@@ -45,7 +55,8 @@ MAX_COORD_M = 100.0
 ACTIVE = ("driving", "turning", "settling", "correcting")   # robot navigation states that drive it
 TRAIL_STEP_M = 0.02
 TRAIL_MAX = 5000
-QUIET_REPLIES = ("OK STOP", "OK DRIVE")
+QUIET_REPLIES = ("OK STOP", "OK DRIVE", "OK SERVO_PING")
+SERVO_IDS = (1, 2, 3)        # firmware ServoControl: SERVO <1-3> <0-180>, released 2 s after the last SERVO/SERVO_PING
 
 # name: (default, min, max), as the robot's (Navigator.cpp PARAMS); sent with NAV_SET
 PARAMS = {
@@ -109,6 +120,15 @@ class Robot:
         self.go_at = 0.0
         self.seen_active = False     # the robot has reported an active state since Go
         self.nav_reason = ""
+        self.servos = {i: None for i in SERVO_IDS}   # angle the robot confirmed holding (OK SERVO), None = released
+        # WASD driving
+        self.mode = "waypoint"
+        self.keys = (0, 0)           # (direction, turn) from the page, each -1/0/1
+        self.keys_at = 0.0
+        self.keys_changed = threading.Event()
+        self.drive_rpm = 0.0         # ramped target sent with DRIVE
+        self.drive_steer = 0.0
+        self.final_ramp = False      # RL_ZERO sent at the start of the final stop ramp
 
     def note(self, text):
         with self.lock:
@@ -163,6 +183,8 @@ class Robot:
                 with self.lock:   # NAV_GO (or an upload line before it) was refused
                     self.navigating = False
                     self.nav_reason = f"robot refused: {line}"
+            if line.startswith(("OK SERVO ", "OK SERVO_OFF")):
+                self.read_servo(line)
             if line == "OK ENABLED":
                 self.enabled = True
             elif line in ("OK DISABLED", "ERR DISABLED") or line.startswith("FAULT"):
@@ -181,6 +203,19 @@ class Robot:
                         sent = self.trim_sent
                         self.trim = sent if sent is not None and abs(round(sent, 2) - value) < 0.006 else value
                 return
+
+    def read_servo(self, line):
+        parts = line.split()
+        try:
+            with self.lock:
+                if parts[1] == "SERVO" and len(parts) == 4 and int(parts[2]) in self.servos:
+                    self.servos[int(parts[2])] = float(parts[3])
+                elif parts[1] == "SERVO_OFF" and len(parts) == 2:
+                    self.servos = {i: None for i in SERVO_IDS}
+                elif parts[1] == "SERVO_OFF" and len(parts) == 3 and int(parts[2]) in self.servos:
+                    self.servos[int(parts[2])] = None
+        except ValueError:
+            return
 
     def read_wheel(self, line):
         for part in line.split():
@@ -257,6 +292,8 @@ class Robot:
                 return
             if not self.waypoints:
                 raise ValueError("No waypoints")
+            if self.mode != "waypoint":
+                raise ValueError("Switch to waypoint mode (M) first")
             if self.onboard is False:
                 raise ValueError("This robot firmware cannot navigate by itself: flash the current firmware")
             if not self.is_enabled() or time.monotonic() - self.nv_at > TELEMETRY_STALE_S:
@@ -278,26 +315,85 @@ class Robot:
         self.event(f"go: {len(points)} waypoints from x {start[0]:.2f} y {start[1]:.2f} heading {start[2]:.0f}: "
                    f"{json.dumps(points)} settings {settings}")
 
+    def live_keys(self):
+        with self.lock:
+            live = self.mode == "wasd" and time.monotonic() - self.keys_at <= INPUT_EXPIRY_S
+            return self.keys if live else (0, 0)
+
+    def drive_step(self, dt):
+        """One WASD ramp step: the next DRIVE/STOP command, and whether to send RL_ZERO before it (a stop ramp's
+        final part starts, or the robot is stopped)."""
+        direction, turn = self.live_keys()
+        if not self.is_enabled():   # the robot refuses DRIVE while disabled (and zeroed its target): just STOP
+            with self.lock:
+                self.drive_rpm = self.drive_steer = 0.0
+                self.final_ramp = False
+            return "STOP", False
+        with self.lock:
+            cruise, up, slow = self.params["cruise_rpm"], self.params["ramp_rpm_s"], self.params["min_rpm"]
+            rpm = self.drive_rpm
+        want = direction * cruise
+        zero = False
+        if want and (rpm == 0 or math.copysign(1, want) == math.copysign(1, rpm)) and abs(want) >= abs(rpm):
+            rpm = math.copysign(min(abs(want), abs(rpm) + up * dt), want)   # speeding up (or holding cruise)
+            self.final_ramp = False
+        elif rpm:
+            goal = want if want and math.copysign(1, want) == math.copysign(1, rpm) else 0.0   # slower, or through 0
+            fast = abs(rpm) > max(slow, abs(goal))
+            rate = SPEED_DOWN_FACTOR * up if fast else STOP_RAMP_RPM_S
+            new = math.copysign(max(abs(goal), abs(rpm) - rate * dt), rpm)
+            if goal == 0.0 and abs(new) <= slow and not self.final_ramp:
+                self.final_ramp = zero = True      # the final ramp starts: forget the lag (as the navigator)
+            if new == 0.0:
+                self.final_ramp = False
+                zero = True                        # stopped: forget what the ramp left, then hold here
+            rpm = new
+        steer = turn * WASD_STEER * (-1 if (direction or rpm) < 0 else 1) + 0.0   # reversing turns like a car
+        with self.lock:
+            was_driving = self.drive_rpm != 0.0 or self.drive_steer != 0.0
+            self.drive_rpm, self.drive_steer = rpm, steer
+        if rpm or steer:
+            return f"DRIVE {rpm:.1f} {steer:.1f}", zero
+        return "STOP", zero or was_driving         # turning in place ended: zero too
+
     def keepalive_loop(self):
         last = None
+        last_at = time.monotonic()
         while self.running.is_set():
             with self.lock:
                 page_gone = self.navigating and time.monotonic() - self.page_seen > PAGE_STALE_S
             if page_gone:
                 self.stop_nav("page closed or hidden")
+            now = time.monotonic()
+            dt, last_at = min(now - last_at, 0.25), now
             with self.command_lock:
                 with self.lock:
-                    command = "NAV_KEEP" if self.navigating else "STOP"
+                    navigating = self.navigating
+                zero = False
+                if navigating:
+                    command = "NAV_KEEP"
+                else:
+                    command, zero = self.drive_step(dt)
                 if command != last:
                     say(f"> {command}  @{time.time():.3f}")   # logged once per change
                     last = command
                 try:
+                    if zero:
+                        self.send("RL_ZERO")
                     self.send(command, echo=False)
+                    with self.lock:
+                        holding = any(a is not None for a in self.servos.values())
+                    if holding:   # the robot releases the servos 2 s after the last servo command
+                        self.send("SERVO_PING", echo=False)
                 except (OSError, serial.SerialException) as error:
                     print(f"Connection lost while sending: {error}", file=sys.stderr, flush=True)
                     self.running.clear()
                     return
-            time.sleep(SEND_INTERVAL_S)
+            with self.lock:
+                moving = self.drive_rpm != 0.0 or self.drive_steer != 0.0
+            busy = moving or self.live_keys() != (0, 0)
+            self.keys_changed.wait(DRIVE_TICK_S if busy else SEND_INTERVAL_S)
+            self.keys_changed.clear()
 
     # ---- page ------------------------------------------------------------------------------------------------------
 
@@ -338,6 +434,8 @@ class Robot:
                 "waypoints": self.waypoints,
                 "nav": nav,
                 "params": self.params,
+                "servos": {str(i): a for i, a in self.servos.items()},
+                "mode": self.mode, "drive": {"rpm": self.drive_rpm, "steer": self.drive_steer},
                 "log": list(self.log),
             }
 
@@ -347,6 +445,9 @@ class Robot:
             if name == "disable":
                 with self.lock:
                     self.navigating = False
+                    self.keys = (0, 0)
+                    self.drive_rpm = self.drive_steer = 0.0   # DISABLE zeroes the robot's target too
+                    self.final_ramp = False
             self.send(name.upper())
         elif name == "go":
             self.start_nav()
@@ -402,6 +503,41 @@ class Robot:
             with self.lock:
                 self.trim = self.trim_sent = trim
             self.send(f"SET_TRIM {trim:.4f}")
+        elif name == "mode":
+            mode = data["mode"]
+            if mode not in ("waypoint", "wasd"):
+                raise ValueError("Unknown mode")
+            if mode == "wasd" and self.navigating:
+                self.stop_nav("switched to WASD")
+            with self.lock:
+                self.mode = mode
+                self.keys = (0, 0)   # switching to waypoints mid-drive: the ramp still stops it
+            self.keys_changed.set()
+            say(f"# MODE {mode}  @{time.time():.3f}")
+        elif name == "keys":
+            direction, turn = data["direction"], data["turn"]
+            if type(direction) is not int or type(turn) is not int or direction not in (-1, 0, 1) or turn not in (-1, 0, 1):
+                raise ValueError("Invalid keys")
+            with self.lock:
+                if self.mode != "wasd":
+                    return
+                changed = (direction, turn) != self.keys
+                self.keys, self.keys_at = (direction, turn), time.monotonic()
+            if changed:
+                self.keys_changed.set()   # send at once, not on the next keepalive
+        elif name == "servo":
+            servo, angle = int(data["id"]), float(data["angle"])
+            if servo not in SERVO_IDS or not math.isfinite(angle) or not 0.0 <= angle <= 180.0:
+                raise ValueError("Servo 1-3, angle 0-180")
+            self.send(f"SERVO {servo} {angle:.1f}")
+        elif name == "servo_off":
+            servo = data.get("id")
+            if servo is None:
+                self.send("SERVO_OFF")
+            elif int(servo) in SERVO_IDS:
+                self.send(f"SERVO_OFF {int(servo)}")
+            else:
+                raise ValueError("Servo 1-3")
         else:
             raise ValueError("Unknown command")
 
@@ -513,7 +649,7 @@ def main():
         print("\nInterrupted.")
     finally:
         robot.running.clear()
-        for command in ("DISABLE", "STOP", "DISABLE"):
+        for command in ("DISABLE", "STOP", "DISABLE", "SERVO_OFF"):
             try:
                 robot.send(command)
             except (OSError, serial.SerialException):

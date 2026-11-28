@@ -56,6 +56,7 @@ input[type=number]:focus {border-color:var(--blue-hi);box-shadow:0 0 0 2px rgba(
 input[type=range] {width:100%;margin:2px 0 4px;accent-color:var(--blue-hi);height:14px}
 .btn {background:var(--surface-3);color:var(--text);border:1px solid var(--border);border-radius:2px;padding:8px 10px;font:600 12px var(--sans);cursor:pointer;user-select:none}
 .btn:hover:not(:disabled) {background:#383E47} .btn:disabled {opacity:.4;cursor:default}
+.btn.on {background:var(--blue);border-color:var(--blue)}
 .btn.primary {background:var(--blue);border-color:var(--blue)} .btn.primary:hover:not(:disabled) {background:#215DB0}
 .btn.danger {background:var(--red);border-color:var(--red)} .btn.danger:hover:not(:disabled) {background:#AC2F33}
 .row {display:grid;grid-template-columns:1fr 1fr;gap:6px}
@@ -71,6 +72,10 @@ input[type=range] {width:100%;margin:2px 0 4px;accent-color:var(--blue-hi);heigh
 .wps li {display:flex;align-items:center;justify-content:space-between;gap:8px;font:12px var(--mono);color:var(--muted);padding:3px 6px;border-radius:2px;background:var(--bg)}
 .wps li.passed {color:var(--dim)} .wps li.next {color:var(--text);box-shadow:inset 2px 0 0 var(--orange)}
 .wps button {background:none;border:0;color:var(--dim);font:600 13px var(--sans);cursor:pointer;padding:0 4px} .wps button:hover:not(:disabled) {color:var(--red-hi)}
+.servo {display:flex;flex-direction:column;gap:4px;margin-bottom:6px}
+.servo-head {display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:8px;color:var(--muted);font-size:12px}
+.servo-head .btn {padding:4px 8px}
+.gauge {display:block;width:100%;max-width:280px;margin:0 auto;cursor:pointer;touch-action:none;user-select:none}
 #log {font:11px/1.5 var(--mono);color:var(--muted);margin:0;white-space:pre-wrap;word-break:break-all;max-height:190px;overflow:auto}
 </style>
 <header class="topbar">
@@ -103,6 +108,14 @@ input[type=range] {width:100%;margin:2px 0 4px;accent-color:var(--blue-hi);heigh
         <p class="note">Enable starts balancing where the robot stands. Esc disables from anywhere on the page. Ctrl-C in the terminal disables and quits.</p>
       </div>
     </section>
+    <section class="card" aria-label="Drive mode">
+      <div class="card-head"><span class="title">Drive mode</span><span class="keys"><kbd>M</kbd></span></div>
+      <div class="card-body">
+        <div class="row"><button id="mode-waypoint" class="btn">Waypoints</button><button id="mode-wasd" class="btn">WASD</button></div>
+        <div id="drive-status" class="status dim"></div>
+        <p class="note">M switches. WASD: W/S drive at the cruise speed, A/D steer; let go and it ramps down and holds where it stopped. Switching to WASD stops a waypoint run. ←/→ turn servo 1: keys are collected for 2 s, then it moves 45° per second held (← toward 180, → toward 0).</p>
+      </div>
+    </section>
     <section class="card" aria-label="Waypoints">
       <div class="card-head"><span class="title">Waypoints</span><span class="keys"><kbd>Space</kbd></span></div>
       <div class="card-body">
@@ -124,6 +137,14 @@ input[type=range] {width:100%;margin:2px 0 4px;accent-color:var(--blue-hi);heigh
         <div class="row"><button id="trim-down" class="btn">−0.1°</button><button id="trim-up" class="btn">+0.1°</button></div>
         <div class="row"><input id="trim-input" type="number" min="-15" max="15" step="0.0001" aria-label="Trim in degrees" placeholder="e.g. 3.9200"><button id="trim-set" class="btn">Set</button></div>
         <p class="note">The policy sees IMU pitch minus this trim (and minus the firmware's fixed 1.1°). Creeps forward: press +. Creeps back: press −. Saved on the robot.</p>
+      </div>
+    </section>
+    <section class="card" aria-label="Servos">
+      <div class="card-head"><span class="title">Servos</span><span class="hint">Positional, 0–180°</span></div>
+      <div class="card-body">
+        <div id="servos"></div>
+        <button id="servo-off-all" class="btn">Release all</button>
+        <p class="note">Click or drag on a dial to send that servo there (0° left, 180° right). Dashed: the angle you clicked; solid: what the robot acknowledged. The robot holds a servo while this page is running and releases it 2 s after the drive tool stops. Shown angle is the robot's acknowledgement, not the measured shaft. Servo 1 GPIO18, 2 GPIO19, 3 GPIO23.</p>
       </div>
     </section>
     <section class="card" aria-label="Robot log">
@@ -173,15 +194,85 @@ async function send(data) {
 function stopNav() { if (navigating) send({name:'stop'}); }
 function sendWaypoints() { wpEditedAt = Date.now(); send({name:'waypoints', points:waypoints}); renderList(); }
 
+// ---- keys: WASD driving, M mode, arrows for servo 1 ----------------------------------------------------------------
+let mode = 'waypoint';
+const held = new Set();                 // WASD keys down
+const typing = event => event.target.matches('input,textarea,[contenteditable="true"]');
+const driveKeys = () => [(held.has('KeyW') ? 1 : 0) - (held.has('KeyS') ? 1 : 0), (held.has('KeyA') ? 1 : 0) - (held.has('KeyD') ? 1 : 0)];
+let keysSent = '0,0';
+function sendKeys(force) {
+  if (mode !== 'wasd') return;
+  const [direction, turn] = driveKeys(), k = `${direction},${turn}`;
+  if (!force && k === keysSent) return;
+  keysSent = k;
+  send({name:'keys', direction, turn});
+}
+setInterval(() => { if (mode === 'wasd' && keysSent !== '0,0') sendKeys(true); }, 100);   // held keys expire after 0.35 s
+function releaseAll() { held.clear(); arrowsUp(); sendKeys(true); }
+function setMode(m) { if (m === mode) return; releaseAll(); mode = m; send({name:'mode', mode:m}); renderMode(); }
+function renderMode() {
+  $('mode-waypoint').classList.toggle('on', mode === 'waypoint');
+  $('mode-wasd').classList.toggle('on', mode === 'wasd');
+}
+$('mode-waypoint').onclick = () => setMode('waypoint');
+$('mode-wasd').onclick = () => setMode('wasd');
+
+// servo 1 on the arrows: presses are collected for 2 s, then it moves 45 deg per second held (left up, right down)
+const ARROW_WINDOW_MS = 2000, ARROW_DPS = 45;
+const arrow = {open:false, timer:null, since:{}, acc:{ArrowLeft:0, ArrowRight:0}, preview:null};
+const servoBase = () => servoSent[1] ?? (state && state.servos ? state.servos[1] : null) ?? 90;
+function arrowNet(now) {
+  let ms = arrow.acc.ArrowLeft - arrow.acc.ArrowRight;
+  for (const [k, t] of Object.entries(arrow.since)) ms += (k === 'ArrowLeft' ? 1 : -1) * (now - t);
+  return ms / 1000;
+}
+function arrowFlush() {
+  const now = performance.now(), net = arrowNet(now), base = servoBase();
+  const angle = Math.max(0, Math.min(180, Math.round(base + ARROW_DPS * net)));
+  arrow.acc = {ArrowLeft:0, ArrowRight:0};
+  for (const k of Object.keys(arrow.since)) arrow.since[k] = now;   // still held: counts toward the next window
+  arrow.open = false; clearInterval(arrow.preview);
+  if (angle !== base && online) servoAim[1](angle, true);
+  else setNeedle($('servo1-want'), servoSent[1]);
+  if (Object.keys(arrow.since).length) arrowOpen();
+}
+function arrowOpen() {
+  arrow.open = true;
+  arrow.timer = setTimeout(arrowFlush, ARROW_WINDOW_MS);
+  arrow.preview = setInterval(() => {   // dashed needle: where it will go
+    setNeedle($('servo1-want'), Math.max(0, Math.min(180, servoBase() + ARROW_DPS * arrowNet(performance.now()))));
+  }, 50);
+}
+function arrowsUp() {
+  const now = performance.now();
+  for (const [k, t] of Object.entries(arrow.since)) arrow.acc[k] += now - t;
+  arrow.since = {};
+}
+
 document.addEventListener('keydown', event => {
-  if (event.code === 'Escape') { event.preventDefault(); stopNav(); send({name:'disable'}); return; }
-  if (event.code === 'Space' && !event.target.matches('input,textarea,[contenteditable="true"]')) { event.preventDefault(); stopNav(); }
+  if (event.code === 'Escape') { event.preventDefault(); releaseAll(); stopNav(); send({name:'disable'}); return; }
+  if (typing(event)) return;
+  if (event.code === 'Space') { event.preventDefault(); stopNav(); releaseAll(); return; }
+  if (event.code === 'KeyM' && !event.repeat) { setMode(mode === 'wasd' ? 'waypoint' : 'wasd'); return; }
+  if (['KeyW','KeyA','KeyS','KeyD'].includes(event.code)) {
+    if (mode !== 'wasd') return;
+    event.preventDefault(); held.add(event.code); sendKeys(false); return;
+  }
+  if (event.code === 'ArrowLeft' || event.code === 'ArrowRight') {
+    event.preventDefault();
+    if (event.repeat || arrow.since[event.code] !== undefined) return;
+    arrow.since[event.code] = performance.now();
+    if (!arrow.open) arrowOpen();
+  }
 });
 document.addEventListener('keyup', event => {   // Space must never also press the focused button (e.g. Go)
-  if (event.code === 'Space' && !event.target.matches('input,textarea,[contenteditable="true"]')) event.preventDefault();
+  if (event.code === 'Space' && !typing(event)) event.preventDefault();
+  if (held.delete(event.code)) sendKeys(false);
+  if (arrow.since[event.code] !== undefined) { arrow.acc[event.code] += performance.now() - arrow.since[event.code]; delete arrow.since[event.code]; }
 });
-window.addEventListener('pagehide', stopNav);
-document.addEventListener('visibilitychange', () => { if (document.hidden) stopNav(); });
+window.addEventListener('blur', () => { held.clear(); arrowsUp(); sendKeys(false); });
+window.addEventListener('pagehide', () => { stopNav(); held.clear(); sendKeys(false); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { stopNav(); held.clear(); arrowsUp(); sendKeys(false); } });
 
 $('enable').onclick = () => send({name:'enable'});
 $('disable').onclick = () => { stopNav(); send({name:'disable'}); };
@@ -220,6 +311,65 @@ for (const [name,label,min,max,step] of params) {
   $(name).addEventListener('input', () => update($(name), $(name+'-range')));
   $(name+'-range').addEventListener('input', () => update($(name+'-range'), $(name)));
 }
+
+// servo gauges: 0° left, 90° up, 180° right; click or drag on the dial to send the servo there
+const GAUGE = {cx:100, cy:100, r:80};
+const gaugePoint = (a, r) => [GAUGE.cx - r * Math.cos(a * Math.PI / 180), GAUGE.cy - r * Math.sin(a * Math.PI / 180)];
+const servoSent = {1:null, 2:null, 3:null};   // last angle clicked on each dial
+const servoAim = {};                           // id -> aim(angle, now): set the dashed needle and send
+function gaugeSvg(id) {
+  let ticks = '';
+  for (let a = 0; a <= 180; a += 10) {
+    const [x0, y0] = gaugePoint(a, a % 30 ? 74 : 68), [x1, y1] = gaugePoint(a, 80);
+    ticks += `<line x1="${x0.toFixed(1)}" y1="${y0.toFixed(1)}" x2="${x1.toFixed(1)}" y2="${y1.toFixed(1)}" stroke="var(--dim)" stroke-width="${a % 30 ? 1 : 1.5}"/>`;
+    if (a % 30 === 0) { const [lx, ly] = gaugePoint(a, 56); ticks += `<text x="${lx.toFixed(1)}" y="${(ly + 3).toFixed(1)}" text-anchor="middle" fill="var(--muted)" font-size="9" font-family="var(--mono)">${a}</text>`; }
+  }
+  return `<svg id="servo${id}-dial" class="gauge" viewBox="0 0 200 112" role="slider" aria-label="Servo ${id} angle" aria-valuemin="0" aria-valuemax="180">
+    <path d="M20 100 A80 80 0 0 1 180 100" fill="none" stroke="var(--surface-3)" stroke-width="10"/>
+    ${ticks}
+    <line id="servo${id}-want" x1="100" y1="100" x2="100" y2="100" stroke="var(--muted)" stroke-width="2" stroke-dasharray="4 3" opacity="0"/>
+    <line id="servo${id}-needle" x1="100" y1="100" x2="100" y2="100" stroke="var(--blue-hi)" stroke-width="3" stroke-linecap="round" opacity="0"/>
+    <circle cx="100" cy="100" r="5" fill="var(--surface-3)" stroke="var(--border)"/>
+    <text x="100" y="86" text-anchor="middle" fill="var(--text)" font-size="15" font-weight="600" font-family="var(--mono)" id="servo${id}-read">—</text>
+  </svg>`;
+}
+function setNeedle(el, a) {
+  if (a === null || a === undefined) { el.setAttribute('opacity', 0); return; }
+  const [x, y] = gaugePoint(a, 76);
+  el.setAttribute('x2', x.toFixed(1)); el.setAttribute('y2', y.toFixed(1)); el.setAttribute('opacity', 1);
+}
+for (const id of [1, 2, 3]) {
+  const block = document.createElement('div');
+  block.className = 'servo';
+  block.innerHTML = `<div class="servo-head"><span>Servo ${id}</span><span id="servo${id}-held" class="hint">released</span><button id="servo${id}-off" class="btn">Release</button></div>${gaugeSvg(id)}`;
+  $('servos').append(block);
+  const dial = $(`servo${id}-dial`);
+  let timer = null, dragging = false;
+  const angleAt = event => {
+    const box = dial.getBoundingClientRect();
+    const x = (event.clientX - box.left) * 200 / box.width, y = (event.clientY - box.top) * 112 / box.height;
+    let a = Math.atan2(GAUGE.cy - y, GAUGE.cx - x) * 180 / Math.PI;   // below the pivot: the nearer end
+    if (a < 0) a = a < -90 ? 180 : 0;
+    return Math.round(a);
+  };
+  const aim = (a, now) => {
+    servoSent[id] = a;
+    setNeedle($(`servo${id}-want`), a);
+    clearTimeout(timer);
+    timer = setTimeout(() => send({name:'servo', id, angle:servoSent[id]}), now ? 0 : 60);   // a drag sends at most every 60 ms of pause
+  };
+  servoAim[id] = aim;
+  dial.addEventListener('pointerdown', event => {
+    if (!online) return;
+    dragging = true; dial.setPointerCapture(event.pointerId); aim(angleAt(event), true);
+  });
+  dial.addEventListener('pointermove', event => { if (dragging) aim(angleAt(event), false); });
+  const end = event => { if (dragging) { dragging = false; aim(angleAt(event), true); } };
+  dial.addEventListener('pointerup', end);
+  dial.addEventListener('pointercancel', () => { dragging = false; });
+  $(`servo${id}-off`).onclick = () => { servoSent[id] = null; setNeedle($(`servo${id}-want`), null); send({name:'servo_off', id}); };
+}
+$('servo-off-all').onclick = () => { for (const id of [1, 2, 3]) { servoSent[id] = null; setNeedle($(`servo${id}-want`), null); } send({name:'servo_off'}); };
 
 // ---- map: world x forward (screen up), y left (screen left) -----------------------------------------------------
 const map = $('map');
@@ -477,6 +627,20 @@ async function refresh() {
     }
     $('trim-value').textContent = state.trim === null ? 'reading…' : `${state.trim > 0 ? '+' : ''}${state.trim.toFixed(4)}°`;
     if (state.trim !== null && document.activeElement !== $('trim-input')) $('trim-input').value = state.trim.toFixed(4);
+    for (const id of [1, 2, 3]) {
+      const a = state.servos ? state.servos[id] : null;
+      const held = a !== null && a !== undefined;
+      $(`servo${id}-held`).textContent = held ? 'holding' : 'released';
+      $(`servo${id}-read`).textContent = held ? `${a.toFixed(0)}°` : '—';
+      setNeedle($(`servo${id}-needle`), held ? a : null);
+      $(`servo${id}-dial`).setAttribute('aria-valuenow', held ? a : '');
+    }
+    if (state.mode && state.mode !== mode) { held.clear(); keysSent = '0,0'; mode = state.mode; }
+    renderMode();
+    const dr = state.drive || {rpm:0, steer:0};
+    $('drive-status').textContent = mode === 'wasd'
+      ? (dr.rpm || dr.steer ? `WASD · target ${signed(dr.rpm,1)} rpm · steer ${signed(dr.steer,0)}` : 'WASD · holding still')
+      : 'Waypoints · click the map, Go';
     $('nav-status').textContent = navText(state);
     $('nav-detail').textContent = navigating && state.nav.w_des !== undefined
       ? `target ${state.target.toFixed(0)} rpm · steer ${signed(state.steer,0)} · yaw rate want ${signed(state.nav.w_des,0)}°/s, measured ${signed(state.nav.w_meas,0)}°/s`
@@ -497,7 +661,7 @@ async function refresh() {
   $('fit').disabled = false;
   $('enable').disabled = !online || enabled;
   $('disable').disabled = !online;
-  $('go').disabled = !online || !enabled || navigating || !waypoints.length || !state.pose.live;
+  $('go').disabled = !online || !enabled || navigating || !waypoints.length || !state.pose.live || mode !== 'waypoint';
   $('stop').disabled = !online || !navigating;
   $('undo').disabled = $('clear').disabled = !canEdit() || !waypoints.length;
   $('origin').disabled = !canEdit();
