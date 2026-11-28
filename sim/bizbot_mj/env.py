@@ -30,6 +30,15 @@ class EnvConfig:
     action_rate_limit: float = 0.25  # largest command change per policy step
     integral_leak_s: float = 20.0    # wheel-rpm integral forgets over this time
     integral_limit: float = 2.0      # wheel revolutions
+    ref_reset: bool = False          # restart the position reference (integral and x0) at the robot on each target change and,
+                                     # after a change to 0, every tick until the wheel reads below ref_settle_rpm or ref_settle_s
+                                     # has passed, so it holds where it stopped; off = the reference integrates the target forever
+    ref_settle_rpm: float = 5.0
+    ref_settle_s: float = 1.5
+    stop_zero_p: float = 0.0         # training only: when a target change to 0 has ramped down, with this probability zero the
+                                     # integral and restart the reward's position reference at the robot (the waypoint page's RL_ZERO)
+    x0_leash: bool = False           # keep the reward's position reference within integral_limit wheel turns of the robot, as far
+                                     # as the policy's clipped integral can show; off = the reference can run away without bound
     init_pitch_deg: float = 5.0
     init_rate_dps: float = 20.0
     init_speed: float = 0.3          # m/s
@@ -123,6 +132,9 @@ class BalanceEnv:
         self.target = np.zeros(n)          # target wheel rpm
         self.target_next = np.zeros(n)     # plant time of the next target change
         self.target_goal = np.zeros(n)     # value the target ramps to (target_accel_rpm_s > 0)
+        self.stop_zero = np.zeros(n, bool) # stop_zero_p: zero the reference when this robot's target reaches 0
+        self.ref_target = np.zeros(n)      # ref_reset: target the last step ended on
+        self.settle_left = np.zeros(n, dtype=int)   # ref_reset: ticks the reference keeps following the robot after a stop
         self.lean_fast = np.zeros(n)
         self.lean_slow = np.zeros(n)
         self.x_anchor = np.zeros(n)
@@ -169,10 +181,26 @@ class BalanceEnv:
             if c.target_accel_rpm_s:
                 step = c.target_accel_rpm_s * c.policy_dt
                 self.target += np.clip(self.target_goal - self.target, -step, step)
+            if c.stop_zero_p:
+                hit = self.stop_zero & (self.target == 0.0)
+                self.integral = np.where(hit, 0.0, self.integral)
+                self.x0 = np.where(hit, pl.qpos[:, 0], self.x0)
+                self.stop_zero &= ~hit
+        if c.ref_reset:   # same rule as the exported C: compare with the target the last step ended on
+            changed = self.target != self.ref_target
+            restart = changed | (self.settle_left > 0)
+            self.settle_left = np.where(changed, np.where(self.target == 0.0, int(round(c.ref_settle_s / c.policy_dt)), 0),
+                                        np.where((self.settle_left > 0) & (np.abs(rpm) >= c.ref_settle_rpm), self.settle_left - 1, 0))
+            self.integral = np.where(restart, 0.0, self.integral)
+            self.x0 = np.where(restart, pl.qpos[:, 0], self.x0)
+            self.ref_target = self.target.copy()
         self.hist[:, :-1] = self.hist[:, 1:]
         self.hist[:, -1] = self._frame(slice(None))
 
         truth = pl.truth()
+        if c.x0_leash:
+            reach = c.integral_limit * 2.0 * np.pi * pl.p["wheel_radius"]
+            self.x0 = np.clip(self.x0, truth["position"] - reach, truth["position"] + reach)
         terminated = np.abs(truth["pitch"]) > np.radians(c.max_tilt_deg)
         terminated |= ~np.isfinite(truth["pitch"])
         truncated = ~terminated & (pl.t >= c.episode_s - 1e-9)
@@ -249,6 +277,9 @@ class BalanceEnv:
         self.integral[idx] = 0.0
         self.target[idx] = 0.0
         self.target_goal[idx] = 0.0
+        self.stop_zero[idx] = False
+        self.ref_target[idx] = 0.0
+        self.settle_left[idx] = 0
         if c.target_rpm_max:   # drawn only when on, so seeded runs without a target are as before
             self.target_next[idx] = self.plant.t[idx] + rng.uniform(c.target_hold_min_s, c.target_hold_max_s, m)
         self.ep_return[idx] = 0.0
@@ -270,6 +301,7 @@ class BalanceEnv:
             return
         new = self.rng.uniform(-1, 1, m) * c.target_rpm_max
         new = np.where(self.rng.random(m) < c.target_zero_frac, 0.0, new)
+        self.stop_zero[idx] = (new == 0.0) & (self.target[idx] != 0.0) & (self.rng.random(m) < c.stop_zero_p)
         if c.target_accel_rpm_s:
             self.target_goal[idx] = new
         else:

@@ -9,15 +9,20 @@ POLICY ?= model/mj/runs/fit_tgt_E/final.pt
 NEW    ?= model/mj/runs/tgt_ft_C/final.pt
 ROBOT  ?= $(HOME)/bizbot_sysid/real2sim/v3/robot_measured_delay.json
 OUT    ?= model/deploy
+# drive-sim: the policy on the robot (ov2_wpos/20M) on the refit robot without a command filter.
+SIM_POLICY ?= model/mj/runs/ov2_wpos/ckpt_0020M.pt
+SIM_ROBOT  ?= $(HOME)/bizbot_sysid/waypoint/robot_nav_sim.json
+SIM_PORT   ?= 3399
 
 .DEFAULT_GOAL := help
-.PHONY: help build flash servo-sweep drive tuner sim sim-compare export test
+.PHONY: help build flash servo-sweep drive drive-sim tuner sim sim-compare export test
 
 help:
 	@echo "make build        build the robot firmware (firmware/)"
 	@echo "make flash        build and upload it to PORT=$(PORT); turn the hoverboard OFF first"
 	@echo "make servo-sweep  upload the separate servo test (firmware/servo-sweep) to PORT"
 	@echo "make drive        connect over BizBot-Control Wi-Fi and open the drive page (balances on connect), log to ~/bizbot_<time>.log"
+	@echo "make drive-sim    the same drive page on the MuJoCo sim (SIM_POLICY on SIM_ROBOT) instead of the robot, log to ~/bizbot_sim_<time>.log"
 	@echo "make tuner        browser tuner at http://localhost:5173 (tools/tuner)"
 	@echo "make sim          MuJoCo viewer: POLICY=$(POLICY) on ROBOT"
 	@echo "make sim-compare  MuJoCo viewer with two tabs: RL old=POLICY (orange) and RL new=NEW (red)"
@@ -36,6 +41,14 @@ servo-sweep:
 
 drive:
 	$(PY) -u tools/drive_ui.py --transport wifi 2>&1 | tee $(HOME)/bizbot_$$(date +%Y%m%d_%H%M%S).log
+
+drive-sim:
+	@simlog=$(HOME)/.bizbot_sim_server.log; \
+	$(PY) -u model/mj/sim_robot.py --policy $(SIM_POLICY) --robot $(SIM_ROBOT) --port $(SIM_PORT) > $$simlog 2>&1 & sim=$$!; \
+	trap 'kill $$sim 2>/dev/null' EXIT INT TERM; \
+	until grep -q "Sim robot on" $$simlog; do kill -0 $$sim 2>/dev/null || { cat $$simlog; exit 1; }; sleep 0.2; done; \
+	cat $$simlog; \
+	$(PY) -u tools/drive_ui.py --transport wifi --host 127.0.0.1 --port $(SIM_PORT) 2>&1 | tee $(HOME)/bizbot_sim_$$(date +%Y%m%d_%H%M%S).log
 
 tuner:
 	cd tools/tuner && npm run dev

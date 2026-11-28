@@ -124,6 +124,26 @@ constexpr unsigned long IMU_STALE_TIMEOUT_MS = 100;
 constexpr int   IMU_PITCH_SOURCE = IMU_PITCH_FROM_PITCH;
 constexpr float IMU_PITCH_SIGN   = -1.0f;
 
+// Mount correction (2026-11-24 remount turned the board a quarter turn in its own plane: upright, gravity moved
+// from accel +X to -Y and RVC pitch went from ~0 to -89 deg). Imu.cpp rebuilds the orientation from the RVC
+// roll/pitch/yaw, turns it back into the original mount's frame, and rotates the accelerometer the same way, so
+// everything after it (pitch source/sign above, forward accel, trims, the policy) sees the original mount.
+// 0 = no correction; 1 = quarter turn about Euler Z; 2 = the same plus a half turn about the up axis;
+// 3 = IMU_MOUNT_MATRIX below. Upright 1 and 2 give the same reading; a forward tilt tells them apart (forward lean
+// must give positive pitch).
+#define IMU_MOUNT_NONE      0
+#define IMU_MOUNT_QUARTER   1
+#define IMU_MOUNT_QUARTER_FLIPPED 2
+#define IMU_MOUNT_CUSTOM    3
+// 11-25 permanent mount: turned a quarter turn about the vertical axis. Measured over USB (GET_STATE): upright,
+// gravity on accel +X (10.04, -0.22, 0.31), roll -89, pitch -2.1, as the original mount; tilted forward 33 deg, gravity
+// moved into accel +Z (8.10, 0.70, 5.52), roll -56, pitch +4.1 (the original moved it into -Y). So original accel
+// = (ax, -az, ay) of the new one; in Imu.cpp's Euler-frame convention that is M below. Checked on both readings with
+// fixMount's own math: forward tilt -> pitchDeg +34.1, forward accel -5.52 = -g sin(34.1); upright -> pitchDeg +0.85
+// (so the trim must be set again: start near 0.85).
+constexpr int IMU_MOUNT_FIX = IMU_MOUNT_CUSTOM;
+constexpr float IMU_MOUNT_MATRIX[3][3] = {{0.0f, 0.0f, -1.0f}, {0.0f, 1.0f, 0.0f}, {1.0f, 0.0f, 0.0f}};
+
 // The pitch the IMU reports when the robot is at its TRUE balance point
 // (center of mass over the axle). The controller balances around this value
 // instead of 0. Tune live with SET_TRIM: hold the robot at balance, read

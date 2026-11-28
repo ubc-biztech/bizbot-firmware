@@ -22,6 +22,12 @@ private:
         RobotState& state
     );
 
+    void handleNavCommand(
+        const char* command,
+        Print& output,
+        RobotState& state
+    );
+
     void handleVelocityCommand(
         const char* command,
         Print& output,

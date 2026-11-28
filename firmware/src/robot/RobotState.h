@@ -12,6 +12,9 @@ struct RobotState {
     // positive angular).
     float targetRpm = 0.0f;
     float turnCommand = 0.0f;
+    // RL_ZERO: zero the RL policy's integral (the distance it lags the DRIVE target, which it would otherwise
+    // drive out after a stop) before its next tick. Set by the command parser, cleared by the control loop.
+    bool rlZeroRequest = false;
 
     // MOTOR_TEST: raw wheel command and when it ends (0 = not running).
     int16_t motorTestCmd = 0;
