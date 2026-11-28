@@ -38,14 +38,19 @@ EFERU_FULL_SCALE = 1000.0   # EFeru command range is +-1000
 BATT_FILTER_S = 0.5         # hoverboard battery voltage filter
 ROLL_EPS = 0.5              # rad/s; width of the rolling resistance transition
 WHEEL_HALF_WIDTH = 0.035    # m
-NQ, NV = 10, 9              # per robot: free joint (7/6), flex, left, right
+NQ, NV = 10, 9              # per robot: free joint (7/6), flex, left, right (+1 each with a head: flex, head, left, right)
 
 CHANGEABLE = ("slope_deg", "mu", "com_offset", "body_mass")
 
 
-def _xml(n, dt):
+def _xml(n, dt, head=False):
     bodies, pairs, eqs, acts, sens = [], [], [], [], []
     for i in range(n):
+        head_xml = f"""
+      <body name="head{i}" pos="0 0 0.5">
+        <joint name="hj{i}" type="hinge" axis="0 1 0"/>
+        <inertial pos="0 0 0.1" mass="0.5" diaginertia="0.005 0.005 0.005"/>
+      </body>""" if head else ""
         bodies.append(f"""
   <geom name="floor{i}" type="plane" size="0 0 1"/>
   <body name="base{i}" pos="0 0 0.0825">
@@ -56,7 +61,7 @@ def _xml(n, dt):
       <joint name="flex{i}" type="hinge" axis="0 1 0"/>
       <inertial pos="0 0 0.35" mass="16" diaginertia="1 1 0.3"/>
       <geom name="shell{i}" type="box" size="0.08 0.15 0.3" pos="0 0 0.3" mass="0"/>
-      <site name="imu_u{i}" pos="0 0 0.15"/>
+      <site name="imu_u{i}" pos="0 0 0.15"/>{head_xml}
     </body>
     <body name="wl{i}" pos="0 0.24 0">
       <joint name="jl{i}" type="hinge" axis="0 1 0"/>
@@ -72,6 +77,8 @@ def _xml(n, dt):
         pairs.append(f'<pair name="pl{i}" geom1="gl{i}" geom2="floor{i}" condim="3"/>'
                      f'<pair name="pr{i}" geom1="gr{i}" geom2="floor{i}" condim="3"/>')
         eqs.append(f'<joint name="lock{i}" joint1="flex{i}" solref="{2 * dt} 1" solimp="0.95 0.99 0.001"/>')
+        if head:
+            eqs.append(f'<joint name="hlock{i}" joint1="hj{i}" solref="{2 * dt} 1" solimp="0.95 0.99 0.001"/>')
         for side in "lr":
             acts.append(f'<general name="m{side}{i}" joint="j{side}{i}" gainprm="1" biastype="affine" '
                         f'biasprm="0 0 0" forcelimited="true" forcerange="-15 15"/>')
@@ -96,10 +103,20 @@ def _quat_y(angle):
     return q
 
 
+# A head: extra mass on its own pitch hinge on top of the upper body (e.g. a screen on a servo), held by a spring and
+# damper (gear give / mount compliance). Values are scalars or [lo, hi] (uniform per robot, drawn from a separate rng
+# so the rest of the simulation is unchanged). None = no head: the model is exactly the one without this feature.
+HEAD_KEYS = ("mass", "pivot", "arm", "gyration", "hz", "zeta")   # kg, m above the axle, m COM above the pivot,
+                                                                 # m about its COM, Hz, damping ratio
+
+
 class Plant:
-    def __init__(self, n, rand, dt, rng, scale=1.0):
+    def __init__(self, n, rand, dt, rng, scale=1.0, head=None):
         self.n, self.rand, self.dt, self.rng, self.scale = n, rand, dt, rng, scale
-        self.m = mujoco.MjModel.from_xml_string(_xml(n, dt))
+        self.head = head
+        self.NQ, self.NV = NQ + bool(head), NV + bool(head)
+        self.iv_l, self.iv_r = 7 + bool(head), 8 + bool(head)    # wheel dofs (qvel columns); flex stays qpos 7 / qvel 6
+        self.m = mujoco.MjModel.from_xml_string(_xml(n, dt, bool(head)))
         self.d = mujoco.MjData(self.m)
         m = self.m
         nid = lambda kind, name: mujoco.mj_name2id(m, kind, name)
@@ -118,8 +135,18 @@ class Plant:
         self.p_r = ids(mujoco.mjtObj.mjOBJ_PAIR, "pr{}")
         self.eq = ids(mujoco.mjtObj.mjOBJ_EQUALITY, "lock{}")
         assert (np.diff(self.a_l) == 2).all() and (self.a_r == self.a_l + 1).all()
-        assert m.nq == NQ * n and m.nv == NV * n and m.nsensordata == 6 * n
-        assert (m.jnt_qposadr[self.j_flex] == NQ * np.arange(n) + 7).all()
+        assert m.nq == self.NQ * n and m.nv == self.NV * n and m.nsensordata == 6 * n
+        assert (m.jnt_qposadr[self.j_flex] == self.NQ * np.arange(n) + 7).all()
+        assert (m.jnt_dofadr[ids(J, "jl{}")] == self.NV * np.arange(n) + self.iv_l).all()
+        if head:
+            self.b_head = ids(B, "head{}")
+            self.eq_head = ids(mujoco.mjtObj.mjOBJ_EQUALITY, "hlock{}")
+            assert (m.jnt_qposadr[ids(J, "hj{}")] == self.NQ * np.arange(n) + 8).all()
+            hrng = np.random.default_rng(12345)   # own rng: the main one draws exactly as without a head
+            self.hp = {}
+            for k in HEAD_KEYS:
+                v = head[k]
+                self.hp[k] = (hrng.uniform(v[0], v[1], n) if isinstance(v, (list, tuple)) else np.full(n, float(v)))
         self.dof_l = m.jnt_dofadr[ids(J, "jl{}")]
         self.dof_r = m.jnt_dofadr[ids(J, "jr{}")]
         self.dof_flex = m.jnt_dofadr[self.j_flex]
@@ -164,11 +191,11 @@ class Plant:
 
     @property
     def qpos(self):
-        return self.d.qpos.reshape(self.n, NQ)
+        return self.d.qpos.reshape(self.n, self.NQ)
 
     @property
     def qvel(self):
-        return self.d.qvel.reshape(self.n, NV)
+        return self.d.qvel.reshape(self.n, self.NV)
 
     def heading(self):
         w, x, y, z = self.qpos[:, 3:7].T
@@ -234,6 +261,17 @@ class Plant:
         flexible = p["flex"][idx].astype(bool)
         m.eq_solref[self.eq[idx], 0] = np.where(flexible, -wn ** 2, 2.0 * self.dt)
         m.eq_solref[self.eq[idx], 1] = np.where(flexible, -2.0 * p["flex_zeta"][idx] * wn, 1.0)
+
+        if self.head:
+            hp = {k: v[idx] for k, v in self.hp.items()}
+            m.body_pos[self.b_head[idx]] = np.stack([np.zeros_like(hj), np.zeros_like(hj), hp["pivot"] - hj], 1)
+            m.body_mass[self.b_head[idx]] = hp["mass"]
+            m.body_ipos[self.b_head[idx]] = np.stack([np.zeros_like(hj), np.zeros_like(hj), hp["arm"]], 1)
+            jh = hp["mass"] * hp["gyration"] ** 2
+            m.body_inertia[self.b_head[idx]] = np.stack([jh, jh, jh], 1)
+            wh = 2.0 * np.pi * hp["hz"]
+            m.eq_solref[self.eq_head[idx], 0] = -wh ** 2
+            m.eq_solref[self.eq_head[idx], 1] = -2.0 * hp["zeta"] * wh
 
         # IMU on the upper body when it sits above the flex hinge.
         ih = p["imu_height"][idx]
@@ -318,12 +356,12 @@ class Plant:
         qp[idx, 3:7] = _quat_y(pitch)
         qv[idx, 0], qv[idx, 2] = speed * np.cos(s), speed * np.sin(s)
         qv[idx, 4] = rate
-        qv[idx, 7] = qv[idx, 8] = speed / r - rate
+        qv[idx, self.iv_l] = qv[idx, self.iv_r] = speed / r - rate
         self.d.xfrc_applied[self.b_up[idx]] = 0.0
         self.d.xfrc_applied[self.b_wl[idx]] = 0.0
         self.d.xfrc_applied[self.b_wr[idx]] = 0.0
         self.d.xfrc_applied[self.b_base[idx]] = 0.0
-        self.d.qacc_warmstart.reshape(self.n, NV)[idx] = 0.0
+        self.d.qacc_warmstart.reshape(self.n, self.NV)[idx] = 0.0
 
         self.t[idx] = 0.0
         self.u_rl[idx] = self.u_f[idx] = self.i_dc[idx] = 0.0
@@ -371,7 +409,7 @@ class Plant:
             return
         p, dt = self.p, self.dt
         now = self.t[idx, None] + dt
-        self.wheel_hall_pos[idx] += self.qvel[idx, 7:9] * dt
+        self.wheel_hall_pos[idx] += self.qvel[idx][:, [self.iv_l, self.iv_r]] * dt
         pos = self.wheel_hall_pos[idx]
         last = self.wheel_hall_last_pos[idx]
         spacing = 2 * np.pi / p["hall_edges"][idx, None]
@@ -425,7 +463,7 @@ class Plant:
         # Hub motors in speed mode: i = kp (target - w) + ki * integral, the
         # kp * w part being the actuator's implicit damping.
         qv = self.qvel
-        w = np.stack([qv[:, 7], qv[:, 8]])                       # rotor speed relative to the frame
+        w = np.stack([qv[:, self.iv_l], qv[:, self.iv_r]])       # rotor speed relative to the frame
         frac = np.clip(self.u_f / EFERU_FULL_SCALE, -1.0, 1.0)
         k, R, imax = p["k_m"], p["r_m"], p["imax_m"]
         target = np.where(p["voltage_mode"], frac * self.v_batt / k, frac * p["spd_full"])
@@ -504,7 +542,7 @@ class Plant:
         th = self.base_pitch()
         flex = self.qpos[:, 7]
         th_imu = np.where(p["imu_up"] > 0, th + flex, th)
-        acc_w = (d.qacc.reshape(self.n, NV)[:, :2] * self.heading()).sum(axis=1)
+        acc_w = (d.qacc.reshape(self.n, self.NV)[:, :2] * self.heading()).sum(axis=1)
         self.fwd_acc = acc_w
         self.imu_err += dt / p["imu_fusion_s"] * (p["imu_accel_tilt"] * acc_w / G - self.imu_err)
         a_lp = np.where(p["imu_filter"] > 0, dt / np.maximum(p["imu_filter"], dt), 1.0)
@@ -513,7 +551,7 @@ class Plant:
         acc_imu = np.where(p["imu_up"] > 0, sd[:, 1, 0], sd[:, 0, 0])
         self.hist_pitch[ptr] = self.imu_lp + self.imu_err
         self.hist_accel[ptr] = acc_imu
-        wrel = 0.5 * (qv[:, 7] + qv[:, 8])
+        wrel = 0.5 * (qv[:, self.iv_l] + qv[:, self.iv_r])
         # Hall-edge speed estimate: it only changes when the rotor crosses one of
         # hall_edges positions per turn (so it goes stale when slow), and reads 0
         # after hall_timeout without an edge.
@@ -630,8 +668,9 @@ class Plant:
         return {
             "pitch": self.base_pitch(), "pitch_rate": qv[:, 4].copy(), "speed": v,
             "position": self.qpos[:, 0].copy(), "flex": self.qpos[:, 7].copy(),
-            "flex_rate": qv[:, 6].copy(), "wheel_rate": 0.5 * (qv[:, 7] + qv[:, 8]),
-            "slip": v - r * (0.5 * (qv[:, 7] + qv[:, 8]) + qv[:, 4]),
+            "flex_rate": qv[:, 6].copy(), "wheel_rate": 0.5 * (qv[:, self.iv_l] + qv[:, self.iv_r]),
+            "slip": v - r * (0.5 * (qv[:, self.iv_l] + qv[:, self.iv_r]) + qv[:, 4]),
+            "head": self.qpos[:, 8].copy() if self.head else np.zeros(self.n),
             "slope": self.p["slope"].copy(), "push": self._push_force(),
             "hand": self.t < self.hand_until,
             "command_at_motor": self.u_f.copy(), "battery_v": self.v_batt.copy(),

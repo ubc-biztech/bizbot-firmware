@@ -86,6 +86,7 @@ class EnvConfig:
     push_grace_s: float = 0.0        # s after a push or hand hold ends before those count again (0 = old behaviour)
     gentle_start_frac: float = 0.0   # share of episodes that start near upright and still (initial ranges x 0.1)
     push_shape: bool = False         # random pushes rise and fall over their length, with a hand shake on top
+    head: dict = None                # swinging head on top (plant.HEAD_KEYS: scalar or [lo, hi] each); None = none
     dz_comp: float = 0.0             # firmware DZ_COMP: added to every nonzero command sent (the policy's history keeps the command without it)
     l1_normalize: bool = False       # divide the l1 penalties by their total weight when it exceeds 1, so a step never earns below 0
     w_vel: float = 1.0
@@ -122,7 +123,7 @@ class BalanceEnv:
         self.rng = np.random.default_rng(seed)
         n = cfg.n_envs
         self.substeps = int(round(cfg.policy_dt / cfg.physics_dt))
-        self.plant = Plant(n, rand, cfg.physics_dt, self.rng, scale)
+        self.plant = Plant(n, rand, cfg.physics_dt, self.rng, scale, head=cfg.head)
         self.plant.push_shape = cfg.push_shape
         self.obs_size = self.FRAME * cfg.history + 2 + (1 if cfg.target_rpm_max else 0)
         self.priv_size = 10 + len(PRIV_PARAMS)
