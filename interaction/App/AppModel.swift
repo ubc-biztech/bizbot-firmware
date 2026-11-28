@@ -36,8 +36,6 @@ import BizBotCore
     private var microphoneResumeTime: TimeInterval = 0
     private var generating = false
     private var userSpeaking = false
-    private var snapshotBusy = false
-    private var lastSnapshot = Date.distantPast
     private var targetFace: UUID?
     private var lastFaceTime = Date.distantPast
     private var lastSpeechEnded = Date.distantPast
@@ -149,8 +147,8 @@ import BizBotCore
         provider?.onEvent = nil; provider?.disconnect(); provider = nil
         camera.stop(); audio.stop()
         microphoneLevel = 0; lastMicrophoneUpdate = .distantPast; microphoneResumeTime = 0
-        liveReady = false; playing = false; generating = false; userSpeaking = false; snapshotBusy = false
-        lastSnapshot = .distantPast; lastFaceTime = .distantPast; targetFace = nil; preview = nil
+        liveReady = false; playing = false; generating = false; userSpeaking = false
+        lastFaceTime = .distantPast; targetFace = nil; preview = nil
     }
 
     private func fail(_ message: String, retryable: Bool) {
@@ -208,8 +206,7 @@ import BizBotCore
                 guard let self else { return }
                 let snapshot = await self.camera.snapshot()
                 guard self.active, self.generation.accepts(token) else { return }
-                self.provider?.completeCapture(callID: id, snapshot: snapshot)
-                if snapshot != nil { self.sentImages += 1; self.lastSnapshot = Date() }
+                if self.provider?.completeCapture(callID: id, snapshot: snapshot) == true { self.sentImages += 1 }
             }
         case .transcript(let text): transcript = text
         case .failure(let message, let retryable): fail(message, retryable: retryable)
@@ -253,18 +250,10 @@ import BizBotCore
                     let face = TrackedFace(id: self.mockFaceID, x: 0.35 + sin(Date().timeIntervalSince1970 / 3) * 0.12,
                                                y: 0.3, width: 0.25, height: 0.35)
                     self.observe(self.simulatedPerson ? [face] : [], at: Date())
-                } else if self.liveReady {
-                    let send = Date().timeIntervalSince(self.lastSnapshot) >= 5
-                    if (send || self.showsPreview) && !self.snapshotBusy {
-                        self.snapshotBusy = true
-                        let snapshot = await self.camera.snapshot()
-                        guard self.generation.accepts(token), !Task.isCancelled else { return }
-                        self.snapshotBusy = false
-                        if let snapshot {
-                            if self.showsPreview { self.preview = UIImage(data: snapshot.jpeg) }
-                            if send { self.provider?.sendSnapshot(snapshot); self.sentImages += 1; self.lastSnapshot = Date() }
-                        }
-                    }
+                } else if self.liveReady, self.showsPreview {
+                    let snapshot = await self.camera.snapshot()
+                    guard self.generation.accepts(token), !Task.isCancelled else { return }
+                    if self.showsPreview, let snapshot { self.preview = UIImage(data: snapshot.jpeg) }
                 }
                 try? await Task.sleep(for: .milliseconds(200))
             }

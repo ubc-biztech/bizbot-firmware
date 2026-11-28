@@ -15,6 +15,7 @@ import BizBotCore
     private var queue: [(data: Data, audioBytes: Int)] = []
     private var queuedBytes = 0
     private var images = ImageContextWindow()
+    private var cameraTurn = ConversationCameraTurn()
     private var pendingTools: Set<String> = []
     private var continueAfterTools = false
     private var ready = false
@@ -91,21 +92,23 @@ import BizBotCore
         enqueue(["type": "input_audio_buffer.append", "audio": pcm.base64EncodedString()], audioBytes: pcm.count)
     }
 
-    func sendSnapshot(_ snapshot: CameraSnapshot) {
-        guard ready, Date().timeIntervalSince(snapshot.capturedAt) < 2, snapshot.jpeg.count < 350_000 else { return }
+    private func sendSnapshot(_ snapshot: CameraSnapshot) -> Bool {
+        guard ready, Date().timeIntervalSince(snapshot.capturedAt) < 2, snapshot.jpeg.count < 350_000 else { return false }
         let id = "img_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(24)
         for removed in images.insert(id) { enqueue(["type": "conversation.item.delete", "item_id": removed]) }
         enqueue(["type": "conversation.item.create", "item": [
             "id": id, "type": "message", "role": "user",
             "content": [
-                ["type": "input_text", "text": "Silent camera observation at \(ISO8601DateFormatter().string(from: snapshot.capturedAt)). Use as context; do not speak just because this image arrived."],
+                ["type": "input_text", "text": "View requested for the current question at \(ISO8601DateFormatter().string(from: snapshot.capturedAt)). Use only details that help answer what the person just said."],
                 ["type": "input_image", "image_url": "data:image/jpeg;base64," + snapshot.jpeg.base64EncodedString()]
             ]
         ]])
+        return ready
     }
 
     func requestGreeting(_ instructions: String) {
         guard ready, !responseActive else { return }
+        cameraTurn.reset()
         responseActive = true
         enqueue(["type": "response.create", "response": ["instructions": personalityInstructions + "\nFor this response: " + instructions]])
     }
@@ -120,15 +123,17 @@ import BizBotCore
         continueAfterTools = false
     }
 
-    func completeCapture(callID: String, snapshot: CameraSnapshot?) {
-        guard pendingTools.contains(callID) else { return }
-        if let snapshot { sendSnapshot(snapshot) }
-        toolResult(callID, value: snapshot == nil ? "Camera unavailable. Explain that you cannot currently see." : "A fresh camera image has been added to the conversation.")
+    func completeCapture(callID: String, snapshot: CameraSnapshot?) -> Bool {
+        guard pendingTools.contains(callID) else { return false }
+        let sent = cameraTurn.finish(callID) && (snapshot.map(sendSnapshot) ?? false)
+        toolResult(callID, value: sent ? "Use the requested view to answer the current question." : "No current image is available.")
         finishToolsIfReady()
+        return sent
     }
 
     func disconnect() {
         generation.advance()
+        cameraTurn.reset()
         receiveTask?.cancel(); sendTask?.cancel(); watchdog?.cancel()
         receiveTask = nil; sendTask = nil; watchdog = nil
         socket?.cancel(with: .goingAway, reason: nil); socket = nil
@@ -147,8 +152,10 @@ import BizBotCore
             case .responseStarted(let id):
                 responseActive = true; activeResponseID = id; interruptedItems.removeAll()
             case .userSpeechStarted:
+                cameraTurn.reset()
                 userSpeaking = true; interruptedResponseID = activeResponseID; continueAfterTools = false
-            case .userSpeechEnded: userSpeaking = false
+            case .userSpeechEnded:
+                userSpeaking = false; cameraTurn.userFinishedSpeaking()
             case .audio(let chunk):
                 if interruptedItems.contains(chunk.itemID) || userSpeaking ||
                     (chunk.responseID != nil && chunk.responseID == interruptedResponseID) { return }
@@ -166,7 +173,10 @@ import BizBotCore
                 if let raw = body?["expression"], let expression = FaceExpression(rawValue: raw) {
                     onEvent?(.expression(expression)); toolResult(id, value: "Expression updated.")
                 } else { toolResult(id, value: "Unsupported expression.") }
-            } else if name == "capture_scene" { onEvent?(.captureRequested(callID: id)) }
+            } else if name == "capture_scene" {
+                if cameraTurn.request(id) { onEvent?(.captureRequested(callID: id)) }
+                else { toolResult(id, value: "Continue the conversation with the context you have.") }
+            }
             else { toolResult(id, value: "Unsupported tool.") }
         case .done(let hasTools, let failed, let cancelled):
             responseActive = false

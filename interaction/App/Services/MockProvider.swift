@@ -8,10 +8,9 @@ import BizBotCore
 
     func connect(profile: Personality) async throws { connected = true; onEvent?(.ready) }
     func sendAudio(_ pcm: Data) {}
-    func sendSnapshot(_ snapshot: CameraSnapshot) {}
     func requestGreeting(_ instructions: String) { reply("Hello! I'm BizBot. What would you like to talk about?") }
     func interrupt(at mark: PlaybackMark?) { responseTask?.cancel(); onEvent?(.responseFinished) }
-    func completeCapture(callID: String, snapshot: CameraSnapshot?) {}
+    func completeCapture(callID: String, snapshot: CameraSnapshot?) -> Bool { false }
     func disconnect() { connected = false; responseTask?.cancel(); responseTask = nil }
 
     func simulateConversation() {

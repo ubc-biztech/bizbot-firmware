@@ -75,10 +75,9 @@ public enum ConversationEvent: Sendable {
     var onEvent: ((ConversationEvent) -> Void)? { get set }
     func connect(profile: Personality) async throws
     func sendAudio(_ pcm: Data)
-    func sendSnapshot(_ snapshot: CameraSnapshot)
     func requestGreeting(_ instructions: String)
     func interrupt(at mark: PlaybackMark?)
-    func completeCapture(callID: String, snapshot: CameraSnapshot?)
+    func completeCapture(callID: String, snapshot: CameraSnapshot?) -> Bool
     func disconnect()
 }
 

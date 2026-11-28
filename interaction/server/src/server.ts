@@ -32,7 +32,7 @@ export const tools = [
   },
   {
     type: 'function', name: 'capture_scene',
-    description: 'Request a fresh front-camera image to answer a visual question. The image is added to the conversation if available.',
+    description: 'Take one fresh look when understanding the current speaker’s request depends on something visible, including an object they are showing you. Answer ordinary conversation from speech and context.',
     parameters: { type: 'object', properties: {}, additionalProperties: false }
   }
 ];

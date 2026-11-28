@@ -9,7 +9,7 @@
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>LSRequiresIPhoneOS</key><true/>
-  <key>NSCameraUsageDescription</key><string>BizBot uses the front camera to notice people and share periodic scene images with its voice AI during a live session.</string>
+  <key>NSCameraUsageDescription</key><string>BizBot uses the front camera to notice people and share an image with its voice AI when seeing something helps answer you.</string>
   <key>NSMicrophoneUsageDescription</key><string>BizBot streams your speech to its voice AI during a live conversation.</string>
   <key>NSLocalNetworkUsageDescription</key><string>BizBot connects to the session server on your Mac to start a voice conversation.</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>

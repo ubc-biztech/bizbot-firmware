@@ -46,7 +46,7 @@ On the iPad, open **BizBot controls**, pause any running session, and:
 - Enter the **backend access token**, not your OpenAI API key, and save it to Keychain.
 - Start the session and allow Local Network, Camera, and Microphone access.
 
-The app uses ordinary microphone capture without echo cancellation. On Mac, microphone transmission pauses during playback and for 0.6 seconds afterward to prevent speaker feedback; wait for BizBot to finish before replying. Ask a visual question such as “What am I holding?” to request a fresh camera image. The operator panel has a camera preview, current face count, image count, and the last generated response. Camera snapshots are intermittent, not continuous video understanding.
+The app uses ordinary microphone capture without echo cancellation. On Mac, microphone transmission pauses during playback and for 0.6 seconds afterward to prevent speaker feedback; wait for BizBot to finish before replying. Ask a visual question such as “What am I holding?” to request a fresh camera image. The operator panel has a camera preview, current face count, image count, and the last generated response. Face tracking and the operator preview stay on the iPad.
 
 The Debug build allows HTTP only for local hostnames; this is for development on your trusted Wi-Fi. Release builds require an HTTPS backend. No internet-facing server is deployed by this project. The backend is authenticated and limits credential issuance to ten requests per minute for this single-iPad prototype.
 
@@ -70,7 +70,7 @@ Defaults:
 - Local face detection at approximately 5 Hz, with spatial tracking and no biometric identification.
 - One second of stable presence before greeting; ten seconds of absence before a track expires; thirty seconds between greetings. One greeting addresses the current group. Speech and playback defer greetings.
 - Reconnect suppresses greeting people already in view during its first three seconds, preventing old arrival events from being replayed.
-- One JPEG every five seconds, plus fresh images requested through `capture_scene`. Maximum dimension 768 pixels; only two image messages are retained in the cloud conversation at a time.
+- During a spoken turn, `capture_scene` can request one fresh JPEG when an answer depends on something visible. Greetings and idle time send no images. Maximum dimension 768 pixels; only two image messages are retained in the cloud conversation at a time.
 - English, the `marin` voice, and a concise friendly personality. `set_expression` accepts neutral, happy, curious, thoughtful, or surprised expressions.
 - Three reconnect attempts with 1/2/4-second delays. Thirty healthy seconds reset the retry budget. Reconnect creates a fresh cloud conversation rather than replaying old audio or images.
 - Foreground sessions only. Pause/backgrounding stops capture and playback, disconnects the provider, clears the local transcript/preview, and restores normal display sleep.
@@ -131,7 +131,7 @@ These checks require a real iPad, working API credentials, and the Mac backend:
 
 - Check camera orientation, text legibility in scene images, and correct eye direction in both landscape orientations.
 - Approach, remain present, leave briefly, and return after ten seconds; verify greetings do not repeat continuously. Try two people and an occlusion.
-- Hold up an object and ask what it is; ensure the answer uses a fresh image.
+- Talk about your day, pause, and open the camera preview. The image count should stay at zero. Hold up an object and ask “What do you think of this?” Verify that the count increases and the reply addresses the object. Switch topics and check that BizBot follows you.
 - Interrupt a long reply. Confirm playback stops promptly, the robot hears the interruption, and it does not answer its own speaker output.
 - Deny each permission, then enable it in Settings and restart. Confirm permission prompts themselves do not cancel startup.
 - Disconnect Wi-Fi, stop the backend, and test an incorrect token. Confirm clear status, bounded retries, and no stale speech or greetings after reconnecting.

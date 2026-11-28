@@ -89,6 +89,20 @@ final class CoreTests: XCTestCase {
         XCTAssertFalse(generation.accepts(old)); XCTAssertTrue(generation.accepts(fresh))
     }
 
+    func testCameraNeedsASpokenTurnAndDropsInterruptedCaptures() {
+        var camera = ConversationCameraTurn()
+        XCTAssertFalse(camera.request("greeting"))
+        camera.userFinishedSpeaking()
+        XCTAssertTrue(camera.request("first"))
+        XCTAssertFalse(camera.request("duplicate"))
+        camera.reset()
+        camera.userFinishedSpeaking()
+        XCTAssertTrue(camera.request("follow-up"))
+        XCTAssertFalse(camera.finish("first"))
+        XCTAssertTrue(camera.finish("follow-up"))
+        XCTAssertFalse(camera.request("extra"))
+    }
+
     func testRealtimeParsingAndMalformedAudio() throws {
         let pcm = Data([0, 0, 1, 0])
         let message = Data("""

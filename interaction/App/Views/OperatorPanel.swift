@@ -62,7 +62,7 @@ struct OperatorPanel: View {
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     Button("Save token to Keychain") { model.saveSettings() }
                 } header: { Text("Connection and personality") }
-                footer: { Text("Pause the session before changing settings. Live mode sends microphone audio and periodic camera images to OpenAI. The Mac stores the permanent API key.") }
+                footer: { Text("Pause the session before changing settings. Live mode sends microphone audio to OpenAI. BizBot can request a camera image to answer a visual question. The preview stays on this device. The Mac stores the permanent API key.") }
                 .disabled(model.active)
 
                 if !model.transcript.isEmpty {

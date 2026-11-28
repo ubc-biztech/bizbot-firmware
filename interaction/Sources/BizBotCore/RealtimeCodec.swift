@@ -60,3 +60,24 @@ public struct ImageContextWindow {
     }
     public mutating func reset() { ids.removeAll() }
 }
+
+/// Allows one requested camera image for a spoken turn. Greetings and idle time start closed.
+public struct ConversationCameraTurn {
+    private enum State: Equatable { case closed, available, requested(String) }
+    private var state = State.closed
+    public init() {}
+    public mutating func reset() { state = .closed }
+    public mutating func userFinishedSpeaking() { state = .available }
+
+    public mutating func request(_ callID: String) -> Bool {
+        guard state == .available else { return false }
+        state = .requested(callID)
+        return true
+    }
+
+    public mutating func finish(_ callID: String) -> Bool {
+        guard state == .requested(callID) else { return false }
+        state = .closed
+        return true
+    }
+}
